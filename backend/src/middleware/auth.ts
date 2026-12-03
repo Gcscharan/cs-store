@@ -1,8 +1,8 @@
 import { logger } from '../utils/logger';
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
-import { User } from "../models/User";
-import mongoose from "mongoose";
+import { IdentityRepository } from "../postgres/identityRepository";
+
 
 interface AuthRequest extends Request {
   user?: any;
@@ -102,11 +102,11 @@ export const authenticateToken = async (
 
     if (debug) logger.info('[Auth] authenticateToken - token decoded, userId:', decoded.userId);
 
-    if (!mongoose.Types.ObjectId.isValid(decoded.userId)) {
+    if (typeof decoded.userId !== "string" || !/^[a-fA-F0-9]{24}$/.test(decoded.userId)) {
       return res.status(401).json({ message: "Invalid userId in token", code: "INVALID_USERID" });
     }
     
-    const user = await User.findById(decoded.userId).select("-passwordHash");
+    const user = await new IdentityRepository().findById(decoded.userId);
     if (debug) logger.info('[Auth] authenticateToken - user found:', !!user);
     if (debug && user) {
       logger.info('[Auth] authenticateToken - user._id:', user._id);
@@ -117,6 +117,10 @@ export const authenticateToken = async (
       return res.status(404).json({ message: "User not found" });
     }
 
+    if (user.isDeleted || user.deletedAt) {
+      return res.status(403).json({ message: "Account is deleted" });
+    }
+
     // Check if user account is active
     if (user.status === 'suspended') {
       if (debug) logger.info('[Auth] authenticateToken - user suspended, returning 403');
@@ -124,7 +128,7 @@ export const authenticateToken = async (
     }
 
     // Set both user object and userId for compatibility
-    req.user = user;
+    req.user = { ...user, id: user._id };
     (req as any).userId = user._id.toString();
     if (debug) logger.info('[Auth] authenticateToken - req.user set, calling next()');
     

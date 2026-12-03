@@ -1,0 +1,16 @@
+{
+  "name": "@vyaparsetu-platform/shared-packages",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Workspace root for versioned VyaparSetu shared packages",
+  "workspaces": [
+    "types",
+    "shared-utils",
+    "i18n"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspace=@vyaparsetu-platform/shared-utils",
+    "check:artifacts": "node scripts/check-package-artifacts.mjs"
+  }
+}

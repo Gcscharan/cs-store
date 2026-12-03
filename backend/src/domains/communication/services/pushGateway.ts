@@ -13,7 +13,7 @@
 import fetch from "node-fetch";
 import { logger } from "../../../utils/logger";
 import { User } from "../../../models/User";
-import UserDeviceToken from "../../../models/UserDeviceToken";
+import { registerDeviceToken, readDeviceTokens, removeDeviceToken, removeUserDeviceTokens } from "../../../postgres/userDeviceTokens";
 import PushReceipt from "../../../models/PushReceipt";
 import { NotificationCategory } from "../templates/notificationTemplates";
 import { updateLifecycleStatus } from "./deliveryTracker";
@@ -143,9 +143,7 @@ async function getUserPushTokens(userId: string): Promise<string[]> {
   const tokens = new Set<string>();
 
   try {
-    const deviceRows = await UserDeviceToken.find({ userId })
-      .select("token")
-      .lean();
+    const deviceRows = await readDeviceTokens(userId);
     for (const row of deviceRows) {
       if (row?.token) tokens.add(String(row.token));
     }
@@ -433,7 +431,7 @@ async function cleanupInvalidToken(userId: string, token?: string): Promise<void
   try {
     if (token) {
       // Remove the specific dead token from the multi-device registry.
-      await UserDeviceToken.deleteOne({ token });
+      await removeDeviceToken(token);
 
       // Clear the legacy field only if it points at this dead token.
       await User.updateOne(

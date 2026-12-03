@@ -94,11 +94,17 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       port: 3000,
-      host: true,
+      host: "::",
       proxy: {
         "/api": {
-          target: "http://localhost:5001",
+          target: process.env.VITE_API_PROXY_TARGET || "http://localhost:5002",
           changeOrigin: true,
+          ws: true,
+        },
+        "/socket.io": {
+          target: process.env.VITE_API_PROXY_TARGET || "http://localhost:5002",
+          changeOrigin: true,
+          ws: true,
         },
       },
       watch: {

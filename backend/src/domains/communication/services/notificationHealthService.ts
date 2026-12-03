@@ -264,7 +264,7 @@ export {
 
 // ─── Health History (trends) ────────────────────────────────────────────────
 
-import NotificationHealthSnapshot from "../../../models/NotificationHealthSnapshot";
+import { readHealthSnapshots } from "../../../postgres/notificationHealthSnapshots";
 
 export interface NotificationHealthHistory {
   windowHours: number;
@@ -301,9 +301,7 @@ export async function getNotificationHealthHistory(windowHours = 24): Promise<No
   };
 
   try {
-    const samples = await NotificationHealthSnapshot.find({ createdAt: { $gte: since } })
-      .sort({ createdAt: 1 })
-      .lean();
+    const samples = await readHealthSnapshots(since);
 
     if (samples.length === 0) return empty;
 

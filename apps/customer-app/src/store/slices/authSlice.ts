@@ -1,5 +1,5 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
-import type { User, AuthTokens } from '@vyaparsetu/types';
+import type { User, AuthTokens } from '@vyaparsetu-platform/types';
 import { profileApi } from '../../api/profileApi';
 
 export type AuthStatus = 'LOADING' | 'UNAUTHENTICATED' | 'GOOGLE_AUTH_ONLY' | 'ACTIVE';

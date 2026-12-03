@@ -17,7 +17,7 @@ import fetch from "node-fetch";
 import { logger } from "../../../utils/logger";
 import { incCounterWithLabels } from "../../../ops/opsMetrics";
 import PushReceipt, { IPushReceipt } from "../../../models/PushReceipt";
-import UserDeviceToken from "../../../models/UserDeviceToken";
+import { registerDeviceToken, readDeviceTokens, removeDeviceToken, removeUserDeviceTokens } from "../../../postgres/userDeviceTokens";
 import { User } from "../../../models/User";
 import { updateLifecycleStatus } from "./deliveryTracker";
 
@@ -62,7 +62,7 @@ async function fetchReceipts(ids: string[]): Promise<Record<string, ExpoReceipt>
 async function cleanupTokenFromReceipt(receipt: IPushReceipt): Promise<void> {
   if (!receipt.token) return;
   try {
-    await UserDeviceToken.deleteOne({ token: receipt.token });
+    await removeDeviceToken(receipt.token);
     if (receipt.userId) {
       await User.updateOne(
         { _id: receipt.userId, expoPushToken: receipt.token },

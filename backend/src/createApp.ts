@@ -68,7 +68,7 @@ export function createApp(config: AppConfig = {}): Application {
       },
       credentials: true,
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-      allowedHeaders: ["Content-Type", "Authorization", "Idempotency-Key", "X-Request-Id", "x-request-id", "X-Client-Platform", "X-Client-Version"],
+      allowedHeaders: ["Content-Type", "Authorization", "Idempotency-Key", "X-Media-Purpose", "X-Request-Id", "x-request-id", "X-Client-Platform", "X-Client-Version"],
     })
   );
 
@@ -290,6 +290,7 @@ export function createApp(config: AppConfig = {}): Application {
   }
   apiRouter.use("/admin/notifications/bulk", bulkNotificationRoutes);
   apiRouter.use("/uploads", uploadRoutes);
+  apiRouter.use("/media", require("./domains/media/routes/postgresMediaRoutes").default);
   apiRouter.use("/upi", upiRoutes);
   apiRouter.use("/payment", paymentRoutes);
   apiRouter.use("/payment-intents", paymentIntentsRoutes);

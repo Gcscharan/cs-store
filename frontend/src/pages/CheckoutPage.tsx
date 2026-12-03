@@ -12,7 +12,7 @@ import {
 } from "../utils/priceCalculator";
 import {
   calculateDeliveryFee,
-} from "@vyaparsetu/shared-utils";
+} from "@vyaparsetu-platform/shared-utils";
 import toast from "react-hot-toast";
 import { CreditCard, Landmark, MapPin, Shield, Wallet, ArrowLeft } from "lucide-react";
 import {

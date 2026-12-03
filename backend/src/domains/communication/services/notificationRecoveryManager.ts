@@ -24,7 +24,7 @@ import { logger } from "../../../utils/logger";
 import { incCounterWithLabels } from "../../../ops/opsMetrics";
 import { OutboxEvent } from "../../../models/OutboxEvent";
 import PushReceipt from "../../../models/PushReceipt";
-import NotificationHealthSnapshot from "../../../models/NotificationHealthSnapshot";
+import { recordHealthSnapshot as persistHealthSnapshot } from "../../../postgres/notificationHealthSnapshots";
 import { getNotificationHealth } from "./notificationHealthService";
 import redisClient from "../../../config/redis";
 
@@ -229,7 +229,7 @@ export async function sweep(): Promise<void> {
 async function recordHealthSnapshot(): Promise<void> {
   try {
     const health = await getNotificationHealth();
-    await NotificationHealthSnapshot.create({
+    await persistHealthSnapshot({
       overall: health.overall,
       status: health.status,
       outboxScore: health.components.outbox.score,

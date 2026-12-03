@@ -11,8 +11,7 @@
  * - Category-level learning
  */
 
-import UserPreference from '../models/UserPreference';
-import UserCategoryPreference from '../models/UserCategoryPreference';
+import { updatePreferences, readProductPreferences, readCategoryPreferences } from '../postgres/preferences';
 import { logger } from '../utils/logger';
 
 /**
@@ -33,49 +32,7 @@ export async function updateUserPreference(
   category?: string
 ): Promise<void> {
   try {
-    // Update product-level preference
-    await UserPreference.findOneAndUpdate(
-      { userId, productId },
-      {
-        $inc: { 
-          clickCount: 1,
-          score: 0.5, // Increment by 0.5 per click
-        },
-        $setOnInsert: {
-          score: 1.0, // First click starts at 1.0
-        },
-        $set: {
-          lastUpdated: new Date(),
-        },
-      },
-      { 
-        upsert: true,
-        new: true,
-      }
-    );
-
-    // Update category-level preference (if category provided)
-    if (category) {
-      await UserCategoryPreference.findOneAndUpdate(
-        { userId, category },
-        {
-          $inc: {
-            productCount: 1,
-            score: 0.3, // Category score grows slower than product score
-          },
-          $setOnInsert: {
-            score: 0.5, // First category click starts at 0.5
-          },
-          $set: {
-            lastUpdated: new Date(),
-          },
-        },
-        {
-          upsert: true,
-          new: true,
-        }
-      );
-    }
+    await updatePreferences(userId, productId, category);
 
     logger.debug('[PreferenceService] Updated preference:', { userId, productId, category });
   } catch (error) {
@@ -104,9 +61,7 @@ export async function getUserPreferenceMap(
   userId: string
 ): Promise<Record<string, number>> {
   try {
-    const preferences = await UserPreference.find({ userId })
-      .select('productId score lastUpdated')
-      .lean();
+    const preferences = await readProductPreferences(userId);
 
     if (!preferences || preferences.length === 0) {
       return {};
@@ -166,11 +121,7 @@ export async function getTopPreferences(
   limit: number = 20
 ): Promise<Array<{ productId: string; score: number; clickCount: number }>> {
   try {
-    const preferences = await UserPreference.find({ userId })
-      .sort({ score: -1 })
-      .limit(limit)
-      .select('productId score clickCount')
-      .lean();
+    const preferences = await readProductPreferences(userId, limit);
 
     return preferences;
   } catch (error) {
@@ -190,9 +141,7 @@ export async function getUserCategoryPreferenceMap(
   userId: string
 ): Promise<Record<string, number>> {
   try {
-    const preferences = await UserCategoryPreference.find({ userId })
-      .select('category score lastUpdated')
-      .lean();
+    const preferences = await readCategoryPreferences(userId);
 
     if (!preferences || preferences.length === 0) {
       return {};

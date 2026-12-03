@@ -21,13 +21,18 @@ function normalizeApiOrigin(value: unknown): string {
 const normalizedApiBaseUrl =
   normalizeApiOrigin(import.meta.env.VITE_API_URL) || DEFAULT_API_BASE_URL;
 
+// In local development, use Vite's same-origin proxy. This keeps browser calls
+// on localhost:5173 and lets Docker route them to the backend service name.
 export const API_BASE_URL =
   import.meta.env.DEV &&
-  (normalizedApiBaseUrl === "http://localhost:5002" ||
+  (!normalizedApiBaseUrl ||
+    normalizedApiBaseUrl === "http://localhost:5002" ||
     normalizedApiBaseUrl === "http://127.0.0.1:5002" ||
+    normalizedApiBaseUrl === "http://localhost:5001" ||
+    normalizedApiBaseUrl === "http://127.0.0.1:5001" ||
     normalizedApiBaseUrl === "http://localhost:5000" ||
     normalizedApiBaseUrl === "http://127.0.0.1:5000")
-    ? "http://localhost:5002"
+    ? ""
     : normalizedApiBaseUrl;
 
 if (!API_BASE_URL && !import.meta.env.DEV) {

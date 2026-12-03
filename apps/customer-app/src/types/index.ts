@@ -1,1 +1,1 @@
-export type * from '@vyaparsetu/types';
+export type * from '@vyaparsetu-platform/types';

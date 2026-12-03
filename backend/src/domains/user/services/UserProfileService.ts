@@ -1,6 +1,6 @@
 import { logger } from '../../../utils/logger';
 import { UserRepository } from "../repositories/UserRepository";
-import UserDeviceToken from "../../../models/UserDeviceToken";
+import { registerDeviceToken, readDeviceTokens, removeDeviceToken, removeUserDeviceTokens } from "../../../postgres/userDeviceTokens";
 import mongoose from "mongoose";
 
 export interface UserProfileData {
@@ -101,18 +101,7 @@ export class UserProfileService {
           : "unknown";
 
       try {
-        await UserDeviceToken.findOneAndUpdate(
-          { token: pushToken },
-          {
-            $set: {
-              userId: new mongoose.Types.ObjectId(userId),
-              token: pushToken,
-              platform: normalizedPlatform,
-              lastActiveAt: new Date(),
-            },
-          },
-          { upsert: true, new: true, setDefaultsOnInsert: true }
-        );
+        await registerDeviceToken(userId, pushToken, normalizedPlatform);
       } catch (e: any) {
         // Concurrent upsert race on the unique token index — safe to ignore,
         // the row exists with the latest data.
@@ -148,13 +137,13 @@ export class UserProfileService {
   async removePushToken(userId: string, pushToken?: string): Promise<void> {
     try {
       if (pushToken) {
-        await UserDeviceToken.deleteOne({ userId: new mongoose.Types.ObjectId(userId), token: pushToken });
+        await removeDeviceToken(pushToken, userId);
         // Clear the legacy single-token field only if it matches the removed token.
         await this.userRepository
           .findByIdAndUpdate(userId, { $unset: { expoPushToken: 1 } } as any, { new: true })
           .catch(() => {});
       } else {
-        await UserDeviceToken.deleteMany({ userId: new mongoose.Types.ObjectId(userId) });
+        await removeUserDeviceTokens(userId);
       }
       logger.info(`Push token(s) removed for user ${userId}`);
     } catch (error) {

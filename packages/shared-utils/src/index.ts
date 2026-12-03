@@ -1,5 +1,5 @@
 /**
- * @vyaparsetu/shared-utils
+ * @vyaparsetu-platform/shared-utils
  * 
  * Shared business logic utilities for VyaparSetu web and mobile apps.
  * 

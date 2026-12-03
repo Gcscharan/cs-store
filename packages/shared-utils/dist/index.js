@@ -553,9 +553,8 @@ async function getPincodeInfo(pincode) {
 // src/timeline/customerOrderTimeline.ts
 var CUSTOMER_MILESTONES = [
   { id: "ORDER_PLACED", key: "CUSTOMER_ORDER_PLACED", label: "Order placed" },
-  { id: "ORDER_CONFIRMED", key: "CUSTOMER_ORDER_CONFIRMED", label: "Order confirmed" },
-  { id: "SHIPPED", key: "CUSTOMER_SHIPPED", label: "Shipped" },
-  { id: "OUT_FOR_DELIVERY", key: "CUSTOMER_OUT_FOR_DELIVERY", label: "Out for delivery" },
+  { id: "ORDER_CONFIRMED", key: "CUSTOMER_ORDER_CONFIRMED", label: "Confirmed" },
+  { id: "IN_TRANSIT", key: "CUSTOMER_IN_TRANSIT", label: "In transit" },
   { id: "DELIVERED", key: "CUSTOMER_DELIVERED", label: "Delivered" }
 ];
 function normalizeKey(raw) {
@@ -565,11 +564,10 @@ function mapBackendKeyToCustomerMilestone(rawKey) {
   const k = normalizeKey(rawKey);
   if (!k) return null;
   if (k === "ORDER_PLACED") return "ORDER_PLACED";
-  if (k === "ORDER_CONFIRMED") return "ORDER_CONFIRMED";
-  if (k === "ORDER_PACKED" || k === "ORDER_ASSIGNED" || k === "ORDER_PICKED_UP") {
-    return "SHIPPED";
+  if (k === "ORDER_CONFIRMED" || k === "PROCESSING") return "ORDER_CONFIRMED";
+  if (k === "ORDER_PACKED" || k === "ORDER_ASSIGNED" || k === "ORDER_PICKED_UP" || k === "ORDER_IN_TRANSIT" || k === "OUT_FOR_DELIVERY" || k === "SHIPPED") {
+    return "IN_TRANSIT";
   }
-  if (k === "ORDER_IN_TRANSIT") return "OUT_FOR_DELIVERY";
   if (k === "ORDER_DELIVERED") return "DELIVERED";
   return null;
 }
@@ -627,7 +625,7 @@ function buildCustomerOrderTimeline(rawBackendSteps) {
   }
   const currentBackendStep = backendSteps.find((s) => s?.state === "current");
   const currentMilestone = mapBackendKeyToCustomerMilestone(currentBackendStep?.key) || "ORDER_PLACED";
-  const etaForOutForDelivery = currentMilestone === "OUT_FOR_DELIVERY" && currentBackendStep?.eta?.start && currentBackendStep?.eta?.end ? {
+  const etaForInTransit = currentMilestone === "IN_TRANSIT" && currentBackendStep?.eta?.start && currentBackendStep?.eta?.end ? {
     start: currentBackendStep.eta.start,
     end: currentBackendStep.eta.end,
     confidence: currentBackendStep.eta.confidence
@@ -657,7 +655,7 @@ function buildCustomerOrderTimeline(rawBackendSteps) {
       label: m.label,
       timestamp: state === "pending" ? void 0 : timestampsByMilestone[m.id],
       state,
-      eta: m.id === "OUT_FOR_DELIVERY" && state === "current" ? etaForOutForDelivery : void 0
+      eta: m.id === "IN_TRANSIT" && state === "current" ? etaForInTransit : void 0
     };
   });
 }
@@ -670,8 +668,8 @@ function isTerminalState(timeline) {
   return timeline.some((s) => s.state === "failed");
 }
 function getTimelineEta(timeline) {
-  const outForDelivery = timeline.find((s) => s.key === "CUSTOMER_OUT_FOR_DELIVERY");
-  return outForDelivery?.eta;
+  const inTransit = timeline.find((s) => s.key === "CUSTOMER_IN_TRANSIT");
+  return inTransit?.eta;
 }
 
 // src/payment/paymentStateMachine.ts

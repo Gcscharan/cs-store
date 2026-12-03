@@ -2,7 +2,7 @@ import { BusinessRules } from '../constants/businessRules';
 import { 
   calculateDeliveryFee, 
   DELIVERY_CONFIG 
-} from '@vyaparsetu/shared-utils';
+} from '@vyaparsetu-platform/shared-utils';
 import type { CartItem, Address } from '../types';
 
 interface DeliveryFeeDetails {

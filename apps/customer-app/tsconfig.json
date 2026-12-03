@@ -13,10 +13,7 @@
     "types": [],
     "baseUrl": ".",
     "paths": {
-      "@/*": ["./src/*"],
-      "@vyaparsetu/types": ["../../packages/types/src"],
-      "@vyaparsetu/shared-utils": ["../../packages/shared-utils/src"],
-      "@vyaparsetu/i18n": ["../../packages/i18n/src"]
+      "@/*": ["./src/*"]
     }
   },
   "include": [

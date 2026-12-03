@@ -24,9 +24,9 @@ config.resolver.disableHierarchicalLookup = true;
 
 // 4. Resolve workspace packages
 config.resolver.extraNodeModules = {
-  '@vyaparsetu/types': path.resolve(workspaceRoot, 'packages/types'),
-  '@vyaparsetu/shared-utils': path.resolve(workspaceRoot, 'packages/shared-utils'),
-  '@vyaparsetu/i18n': path.resolve(workspaceRoot, 'packages/i18n'),
+  '@vyaparsetu-platform/types': path.resolve(workspaceRoot, 'packages/types'),
+  '@vyaparsetu-platform/shared-utils': path.resolve(workspaceRoot, 'packages/shared-utils'),
+  '@vyaparsetu-platform/i18n': path.resolve(workspaceRoot, 'packages/i18n'),
 };
 
 module.exports = config;

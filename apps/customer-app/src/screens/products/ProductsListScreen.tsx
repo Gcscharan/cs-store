@@ -13,7 +13,7 @@ import { useAddToCartMutation } from '../../api/cartApi';
 import { useDispatch } from 'react-redux';
 import { addItem } from '../../store/slices/cartSlice';
 import { showToast } from '../../store/slices/uiSlice';
-import { Product } from '@vyaparsetu/types';
+import type { Product } from '@vyaparsetu-platform/types';
 import { SmartImage } from '../../components/SmartImage';
 import { Colors } from '../../constants/colors';
 import { Ionicons } from '@expo/vector-icons';

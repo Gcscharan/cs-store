@@ -894,7 +894,15 @@ const ProductSection = memo(function ProductSection() {
   }
 
   // Show error state
-  if (error) {
+  if (error && products.length === 0) {
+    const errorMessage =
+      typeof (error as any)?.data === "string"
+        ? (error as any).data
+        : typeof (error as any)?.data?.message === "string"
+          ? (error as any).data.message
+          : typeof (error as any)?.error === "string"
+            ? (error as any).error
+            : t("home.somethingWentWrong");
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
         <div className="text-center">
@@ -903,9 +911,7 @@ const ProductSection = memo(function ProductSection() {
             {t("home.errorLoadingProducts")}
           </h2>
           <p className="text-gray-600 mb-4">
-            {error && "message" in error
-              ? (error as any).message
-              : t("home.somethingWentWrong")}
+            {errorMessage}
           </p>
           <button
             onClick={() => window.location.reload()}

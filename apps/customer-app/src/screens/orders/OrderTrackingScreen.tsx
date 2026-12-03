@@ -21,7 +21,7 @@ import { socketClient } from '../../services/socketClient';
 import type { OrderTrackingRouteProp } from '../../navigation/types';
 
 // Web Parity: Import core shared timeline constructor
-import { buildCustomerOrderTimeline } from '@vyaparsetu/shared-utils';
+import { buildCustomerOrderTimeline } from '@vyaparsetu-platform/shared-utils';
 import { getSafeIcon, safeDate, safeText } from '../../utils/safeRender';
 
 const { width, height } = Dimensions.get('window');

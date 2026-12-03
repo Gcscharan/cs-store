@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCustomerOrderTimeline } from "@vyaparsetu/shared-utils";
+import { buildCustomerOrderTimeline } from "@vyaparsetu-platform/shared-utils";
 
 const ALLOWED_LABELS = new Set([
   "Order placed",

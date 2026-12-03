@@ -1,7 +1,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { Pincode } from "../models/Pincode";
+import { findPincodeRecord, getPincodeStorageProvider } from "../services/pincodeStore";
 import { withCircuitBreaker } from "./dbHelpers";
 import { createCacheService } from "../services/cacheService";
 import { logInfo, logWarn, logError } from "./structuredLogger";
@@ -134,10 +134,11 @@ export const resolvePincodeDetails = async (
     }
   }
 
-  // 2. Try MongoDB (PRIMARY source) with circuit breaker + timeout
+  // 2. Try the selected database source with circuit breaker + timeout
+  const pincodeStorageProvider = getPincodeStorageProvider();
   try {
     const pincodeData = await withCircuitBreaker(() => 
-      Pincode.findOne({ pincode })
+      findPincodeRecord(pincode)
     );
     
     if (pincodeData && pincodeData.state) {
@@ -162,7 +163,7 @@ export const resolvePincodeDetails = async (
         
         logInfo('PINCODE_LOOKUP', {
           pincode,
-          source: 'mongo',
+          source: pincodeStorageProvider,
           cacheHit: false,
           found: true,
           duration: Date.now() - startTime,
@@ -175,7 +176,7 @@ export const resolvePincodeDetails = async (
     // Log DB error (should not reach here with circuit breaker, but keep for safety)
     logError('PINCODE_LOOKUP_ERROR', {
       pincode,
-      source: 'mongo',
+      source: pincodeStorageProvider,
       error: error instanceof Error ? error.message : 'Unknown error',
       duration: Date.now() - startTime,
     });

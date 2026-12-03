@@ -238,15 +238,9 @@ export const estimateDeliveryFee = async (req: AuthRequest, res: Response): Prom
       return;
     }
 
-    // Import Pincode model
-    const { Pincode } = await import("../models/Pincode");
-
-    // Look up pincode in database (single source of truth)
-    // NOTE: Some environments may have pincodes stored as numbers (legacy) while schema expects string.
-    // Query both forms to avoid false 404s.
-    const pincodeRecord = await Pincode.findOne({
-      $or: [{ pincode: pincodeStr }, { pincode: Number(pincodeStr) as any }],
-    }).lean();
+    // Mongo remains the default; a reconciled local SQL dataset can be selected explicitly.
+    const { findPincodeRecord } = await import("../services/pincodeStore");
+    const pincodeRecord = await findPincodeRecord(pincodeStr);
     logger.info("[DELIVERY ESTIMATE DEBUG]", {
       requestPincode: pincode,
       normalized: pincodeStr,

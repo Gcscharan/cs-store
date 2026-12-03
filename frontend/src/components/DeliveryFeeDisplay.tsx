@@ -6,7 +6,7 @@ import {
   formatDeliveryFee,
   isValidPincode,
   type DeliveryFeeResult,
-} from "@vyaparsetu/shared-utils";
+} from "@vyaparsetu-platform/shared-utils";
 
 interface DeliveryFeeDisplayProps {
   pincode: string;

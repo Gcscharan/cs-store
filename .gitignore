@@ -21,6 +21,8 @@ android-sdk/
 !package.json 
 !package-lock.json 
 !tsconfig.json 
+!packages/i18n/dist/
+!packages/i18n/dist/**
 !app.json
 !eas.json
 !.cursor/worktrees.json
@@ -42,3 +44,7 @@ test-results/
 # Redis runtime dump (should never be committed)
 dump.rdb
 *.rdb
+
+# Local shared-package registry credentials and release artifacts
+/packages/.npmrc
+/packages/release-artifacts/

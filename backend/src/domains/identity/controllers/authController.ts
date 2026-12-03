@@ -1,10 +1,12 @@
+import { resolveVerifiedGoogleAccount } from "../../../postgres/oauthAccountService";
+import { IdentityRepository } from "../../../postgres/identityRepository";
 import { logger } from '../../../utils/logger';
 import { Request, Response } from "express";
 import * as jwt from "jsonwebtoken";
 import * as bcrypt from "bcryptjs";
 import * as passport from "passport";
 import { User, IOAuthProvider } from "../../../models/User";
-import { Pincode } from "../../../models/Pincode";
+import { findPincodeRecord } from "../../../services/pincodeStore";
 import { createError } from "../../../middleware/errorHandler";
 import Otp from "../../../models/Otp";
 import { generateOTP, sendSMS, validatePhoneNumber } from "../../../utils/sms";
@@ -53,9 +55,7 @@ export const signup = async (
     if (addresses && addresses.length > 0) {
       const defaultAddress = addresses.find((addr: any) => addr.isDefault);
       if (defaultAddress) {
-        const pincodeExists = await Pincode.findOne({
-          pincode: defaultAddress.pincode,
-        });
+        const pincodeExists = await findPincodeRecord(defaultAddress.pincode);
         if (!pincodeExists) {
           res.status(400).json({ message: "Unable to deliver to this location." });
           return;
@@ -571,9 +571,9 @@ export const refresh = async (
 
     const decoded = jwt.verify(refreshToken, JWT_REFRESH_SECRET) as any;
     const userId = decoded.userId || decoded.id;
-    const user = await User.findById(userId);
+    const user = await new IdentityRepository().findById(userId);
 
-    if (!user) {
+    if (!user || user.isDeleted || user.deletedAt || user.status === "suspended") {
       res.status(401).json({ message: "Invalid refresh token" });
       return;
     }
@@ -799,8 +799,19 @@ export const googleMobileAuth = async (
 
     logger.info("[GoogleMobileAuth] Verified token for email:", email);
 
-    // Find or create user (same logic as Google OAuth callback)
-    let user = await User.findOne({ email });
+    if (payload.email_verified !== true) {
+      return res.status(401).json({ error: "Google account email is not verified" });
+    }
+
+    const resolution = await resolveVerifiedGoogleAccount({
+      providerId: googleId,
+      email,
+      emailVerified: payload.email_verified === true,
+    });
+    if (resolution.state === "deleted") {
+      return res.status(403).json({ error: "Account is deleted" });
+    }
+    let user = resolution.state === "existing" ? resolution.user : null;
 
     if (!user) {
       // New user - need phone number for signup
@@ -829,36 +840,12 @@ export const googleMobileAuth = async (
       });
     }
 
-    // Existing user - link Google provider if not already linked
-    if (!user.oauthProviders) {
-      user.oauthProviders = [];
-    }
-
-    const alreadyLinked = user.oauthProviders.some(
-      (p: IOAuthProvider) => p.provider === "google" && p.providerId === googleId
-    );
-
-    // Populate name from Google if missing
-    const currentName = String(user.name || "").trim();
-    if (!currentName && name) {
-      user.name = name;
-    }
-
-    // Populate avatar from Google if missing
-    if (avatar && !user.avatar) {
-      user.avatar = avatar;
-    }
-
-    if (!alreadyLinked) {
-      user.oauthProviders.push({
-        provider: "google",
-        providerId: googleId,
-      });
-    }
-
-    // Save if changes were made
-    if ((!currentName && name) || (avatar && !user.avatar) || !alreadyLinked) {
-      await user.save();
+    const profilePatch: Record<string, unknown> = {};
+    if (!String(user.name || "").trim() && name) profilePatch.name = name;
+    if (avatar && !user.avatar) profilePatch.avatar = avatar;
+    if (Object.keys(profilePatch).length) {
+      user = await new IdentityRepository().update(user._id, profilePatch);
+      if (!user) return res.status(404).json({ error: "User not found" });
     }
 
     // Generate tokens
@@ -1499,7 +1486,7 @@ export const getMe = async (
       return res.status(401).json({ message: "Authentication required" });
     }
 
-    const user = await User.findById(userId).select("-passwordHash");
+    const user = await new IdentityRepository().findById(userId);
     if (!user) {
       return res.status(404).json({ message: "User not found" });
     }

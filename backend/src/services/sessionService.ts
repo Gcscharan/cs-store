@@ -10,7 +10,7 @@
  * - "cheaper option" → knows current product context
  */
 
-import UserSession from '../models/UserSession';
+import { saveSearchContext, saveSessionClick, readSearchContext } from '../postgres/searchSessions';
 import { logger } from '../utils/logger';
 
 /**
@@ -28,17 +28,7 @@ export async function updateSession(
   productIds: string[]
 ): Promise<void> {
   try {
-    await UserSession.findOneAndUpdate(
-      { userId, sessionId },
-      {
-        $set: {
-          lastQuery: query,
-          lastProducts: productIds,
-          updatedAt: new Date(),
-        },
-      },
-      { upsert: true, new: true }
-    );
+    await saveSearchContext(userId, sessionId, query, productIds);
 
     logger.debug('[SessionService] Session updated:', {
       userId,
@@ -65,16 +55,7 @@ export async function updateSessionClick(
   productId: string
 ): Promise<void> {
   try {
-    await UserSession.findOneAndUpdate(
-      { userId, sessionId },
-      {
-        $set: {
-          lastClickedProduct: productId,
-          updatedAt: new Date(),
-        },
-      },
-      { upsert: true, new: true }
-    );
+    await saveSessionClick(userId, sessionId, productId);
 
     logger.debug('[SessionService] Session click updated:', {
       userId,
@@ -103,9 +84,7 @@ export async function getSessionContext(
   lastClickedProduct?: string;
 } | null> {
   try {
-    const session = await UserSession.findOne({ userId, sessionId })
-      .select('lastQuery lastProducts lastClickedProduct')
-      .lean();
+    const session = await readSearchContext(userId, sessionId);
 
     if (!session) {
       return null;

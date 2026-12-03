@@ -76,6 +76,30 @@ services:
       timeout: 3s
       retries: 5
 
+  # ── PostgreSQL migration target ────────────────────────────────────────────
+  # Development database for the staged MongoDB migration. Existing services
+  # continue using MongoDB until domain-by-domain cutover is separately proven.
+  postgres:
+    image: postgres:16-alpine
+    container_name: vyaparsetu-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-vyaparsetu}
+      POSTGRES_USER: ${POSTGRES_USER:-vyaparsetu}
+      POSTGRES_PASSWORD: ${LOCAL_POSTGRES_PASSWORD:-dev_postgres_change_me}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - vyaparsetu-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
   # ── Backend ──────────────────────────────────────────────────────────────────
   backend:
     build:
@@ -91,8 +115,13 @@ services:
       # Override DB/cache URLs to use Docker service names instead of localhost
       MONGODB_URI: mongodb://mongodb:27017/${MONGO_DB_NAME:-cps-store}?replicaSet=rs0
       REDIS_URL: redis://redis:6379
+      POSTGRES_URL: postgresql://${POSTGRES_USER:-vyaparsetu}:${LOCAL_POSTGRES_PASSWORD:-dev_postgres_change_me}@postgres:5432/${POSTGRES_DB:-vyaparsetu}
+      POSTGRES_POOL_MAX: ${POSTGRES_POOL_MAX:-10}
+      POSTGRES_SSL: "false"
       NODE_ENV: ${NODE_ENV:-development}
       PORT: ${PORT:-5002}
+      FRONTEND_URL: http://localhost:5173
+      CORS_ORIGIN: http://localhost:5173,http://127.0.0.1:5173
     volumes:
       # Mount only source code — keeps container's node_modules intact
       # This prevents the host's node_modules from overwriting the container's
@@ -105,6 +134,8 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
     networks:
       - vyaparsetu-network
     healthcheck:
@@ -114,11 +145,43 @@ services:
       retries: 5
       start_period: 60s
 
+  # ── Web application ─────────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile.dev
+    container_name: vyaparsetu-frontend
+    restart: unless-stopped
+    ports:
+      - "5173:5173"
+    environment:
+      NODE_ENV: development
+      VITE_API_PROXY_TARGET: http://backend:${PORT:-5002}
+    volumes:
+      - ./frontend/src:/app/frontend/src
+      - ./frontend/public:/app/frontend/public
+      - ./frontend/index.html:/app/frontend/index.html:ro
+      - ./frontend/vite.config.ts:/app/frontend/vite.config.ts:ro
+      - ./packages:/app/packages:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - vyaparsetu-network
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:5173/"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
 # ── Volumes ───────────────────────────────────────────────────────────────────
 volumes:
   mongodb_data:
     driver: local
   redis_data:
+    driver: local
+  postgres_data:
     driver: local
 
 # ── Network ───────────────────────────────────────────────────────────────────

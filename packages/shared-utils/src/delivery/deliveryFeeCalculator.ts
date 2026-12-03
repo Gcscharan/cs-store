@@ -1,4 +1,4 @@
-import { Address } from "@vyaparsetu/types";
+import type { Address } from "@vyaparsetu-platform/types";
 
 // ============================================================================
 // Types
