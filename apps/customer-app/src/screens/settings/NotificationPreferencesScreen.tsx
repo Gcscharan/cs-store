@@ -14,38 +14,33 @@ import { showToast } from '../../store/slices/uiSlice';
 import { ScreenHeader } from '../../components/ScreenHeader';
 import { useDispatch } from 'react-redux';
 import { AppDispatch } from '../../store';
+import { ExpoPushNotificationService } from '../../utils/ExpoPushNotificationService';
 
 // --- Per-Channel Toggles ---
 const CHANNELS = [
   { id: 'push', label: '🔔 Push Notifications', description: 'Receive alerts even when the app is closed' },
-  { id: 'inapp', label: '📱 In-App', description: 'See notifications inside the app notification center' },
-  { id: 'socket', label: '⚡ Real-Time (Socket)', description: 'Instant updates while you are using the app' },
+  { id: 'inapp', label: '📱 In-App & Real-Time', description: 'See notifications in the app and receive live updates while using it' },
 ];
 
 // --- Per-Category Toggles ---
 const CATEGORIES = [
   {
-    id: 'orders',
-    title: '📦 Orders',
-    description: 'Order confirmations, packing updates, and delivery status changes',
+    id: 'myOrders',
+    title: '📦 Orders & delivery',
+    description: 'Order confirmations, packing updates, delivery partner and tracking updates',
   },
   {
-    id: 'delivery',
-    title: '🚚 Delivery',
-    description: 'Delivery partner assignments, pickup progress, and live tracking alerts',
-  },
-  {
-    id: 'payments',
+    id: 'silentPay',
     title: '💳 Payments',
     description: 'Payment confirmations, refund status, and transaction failure alerts',
   },
   {
-    id: 'account',
-    title: '👤 Account',
-    description: 'Security alerts, login activity, profile changes, and password updates',
+    id: 'feedback',
+    title: '👤 Account & feedback',
+    description: 'Account and feedback notifications supported by your current preferences',
   },
   {
-    id: 'promotions',
+    id: 'newOffers',
     title: '🎁 Promotions',
     description: 'Special offers, discount coupons, seasonal deals, and new arrivals',
   },
@@ -53,9 +48,8 @@ const CATEGORIES = [
 
 // Default preferences reflecting all channels and categories enabled
 const DEFAULT_PREFS: NotificationPreferences = {
-  push: { enabled: true, categories: { orders: true, delivery: true, payments: true, account: true, promotions: true } },
-  inapp: { enabled: true, categories: { orders: true, delivery: true, payments: true, account: true, promotions: true } },
-  socket: { enabled: true, categories: { orders: true, delivery: true, payments: true, account: true, promotions: true } },
+  push: { enabled: true, categories: { myOrders: true, silentPay: true, feedback: true, newOffers: true } },
+  inapp: { enabled: true, categories: { myOrders: true, silentPay: true, feedback: true, newOffers: true } },
 };
 
 export default function NotificationPreferencesScreen({ navigation }: any) {
@@ -97,17 +91,34 @@ export default function NotificationPreferencesScreen({ navigation }: any) {
     logEvent('preference_toggled', { type: 'channel', channel: channelId, enabled: value });
 
     const prevSettings = settings;
-    const next: NotificationPreferences = {
-      ...settings,
-      [channelId]: { ...settings[channelId], enabled: value },
-    };
-    setSettings(next);
 
     try {
+      // The push switch is the explicit app-level opt-in. Ask for OS
+      // permission and register this device only after the user enables it.
+      if (channelId === 'push' && value) {
+        const token = await ExpoPushNotificationService.registerForPushNotificationsAsync();
+        if (!token) {
+          dispatch(showToast('Push notifications could not be enabled. Check device permission and try again.'));
+          return;
+        }
+      }
+
+      const next: NotificationPreferences = {
+        ...settings,
+        [channelId]: { ...settings[channelId], enabled: value },
+      };
+      setSettings(next);
       await updatePrefs({ preferences: next }).unwrap();
+      if (channelId === 'push') {
+        if (value) await ExpoPushNotificationService.setPushConsent(true);
+        else await ExpoPushNotificationService.removeTokenFromBackend();
+      }
       dispatch(showToast(value ? `${channelId === 'push' ? 'Push' : channelId === 'inapp' ? 'In-App' : 'Real-Time'} notifications enabled` : `${channelId === 'push' ? 'Push' : channelId === 'inapp' ? 'In-App' : 'Real-Time'} notifications disabled`));
     } catch {
       setSettings(prevSettings);
+      if (channelId === 'push' && value && !prevSettings.push?.enabled) {
+        await ExpoPushNotificationService.removeTokenFromBackend();
+      }
       dispatch(showToast('Failed to save preference'));
       logEvent('preference_save_failed', { channel: channelId, error: 'api_error' });
     } finally {
@@ -147,7 +158,9 @@ export default function NotificationPreferencesScreen({ navigation }: any) {
     }
   }, [settings, updatePrefs, dispatch]);
 
-  // Derive category state: category is "on" if enabled in at least one channel
+  // These category keys match the backend preference mapper: myOrders,
+  // silentPay, feedback, and newOffers. Delivery shares myOrders.
+  // Derive category state: category is "on" if enabled in at least one channel.
   const getCategoryEnabled = useCallback((categoryId: string): boolean => {
     for (const channelId of Object.keys(settings)) {
       const ch = settings[channelId];

@@ -21,6 +21,7 @@ import { Colors } from '../../constants/colors';
 import { useVerifyOtpMutation, useSignupMutation } from '../../api/authApi';
 import { setStatus, setUser, setTokens } from '../../store/slices/authSlice';
 import RNOtpVerify from 'react-native-otp-verify';
+import { storage } from '../../utils/storage';
 
 const OTPScreen: React.FC = () => {
   const navigation = useNavigation<AuthNavigationProp>();
@@ -106,6 +107,10 @@ const OTPScreen: React.FC = () => {
         finalTokens = { accessToken: authRes.accessToken, refreshToken: authRes.refreshToken };
         finalUser = authRes.user;
       }
+
+      await storage.setItem('accessToken', finalTokens.accessToken);
+      if (finalTokens.refreshToken) await storage.setItem('refreshToken', finalTokens.refreshToken);
+      else await storage.removeItem('refreshToken');
 
       logEvent('otp_verified_success');
       setIsSuccess(true);

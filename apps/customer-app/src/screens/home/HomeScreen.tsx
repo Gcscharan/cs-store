@@ -328,9 +328,6 @@ export default function HomeScreen({ navigation }: any) {
   // Get user from Redux state
   const user = useSelector(selectUser);
 
-  // Add minimal logging
-  console.log("🎯 UI RENDER", {userId: user?.id, time: Date.now()});
-
   // Fix 1: guard against double-navigation if mic tapped rapidly
   const hasNavigatedRef = useRef(false);
   useFocusEffect(

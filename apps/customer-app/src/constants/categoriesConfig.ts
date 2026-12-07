@@ -47,7 +47,7 @@ export interface CategoryConfig {
   label: string;
   type?: 'product' | 'price';
   value?: number;
-  image?: any;
+  image?: number;
   isTextTile?: boolean;
   tileText?: string;
   tileSubtext?: string;
@@ -64,43 +64,61 @@ export const MASTER_CATEGORIES: CategoryConfig[] = [
     key: 'chocolates',
     label: 'Chocolates',
     type: 'product',
-    image: require('../assets/images/chocolates.png'),
+    image: require('../../assets/chocolate.jpg'),
   },
   {
     key: 'biscuits',
     label: 'Biscuits',
     type: 'product',
-    image: require('../assets/images/biscuits.png'),
+    isTextTile: true,
+    tileText: '🍪',
+    tileBg: '#FFF1E6',
+    tileColor: '#9A4B00',
   },
   {
     key: 'chips',
     label: 'Chips',
     type: 'product',
-    image: require('../assets/images/chips.png'),
+    isTextTile: true,
+    tileText: '🥔',
+    tileBg: '#FFF8DC',
+    tileColor: '#8A6510',
   },
   {
     key: 'drinks',
     label: 'Drinks',
     type: 'product',
-    image: require('../assets/images/drinks.png'),
+    isTextTile: true,
+    tileText: '🥤',
+    tileBg: '#E8F5FF',
+    tileColor: '#176B9A',
   },
   {
     key: 'hot_snacks',
     label: 'Hot Snacks',
     type: 'product',
-    image: require('../assets/images/hot-snacks.png'),
+    isTextTile: true,
+    tileText: '🌶️',
+    tileBg: '#FFF0ED',
+    tileColor: '#B13B25',
   },
   {
     key: 'ladoos',
     label: 'Ladoos',
     type: 'product',
-    image: require('../assets/images/ladoos.png'),
+    isTextTile: true,
+    tileText: '🟠',
+    tileBg: '#FFF4D6',
+    tileColor: '#9A6500',
   },
   {
     key: 'sweets',
     label: 'Sweets',
     type: 'product',
-    image: require('../assets/images/sweets.png'),
+    isTextTile: true,
+    tileText: '🍬',
+    tileBg: '#FCE8F0',
+    tileColor: '#A33862',
   },
   // COIN CATEGORIES (Price-based filtering)
   {

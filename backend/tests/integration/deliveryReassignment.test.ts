@@ -13,6 +13,20 @@ import { orderStateService } from "../../src/domains/orders/services/orderStateS
 import { OrderStatus } from "../../src/domains/orders/enums/OrderStatus";
 import { assignPackedOrderToDeliveryBoy } from "../../src/controllers/orderAssignmentController";
 
+// This suite verifies reassignment and rider ownership after order creation.
+// Use a deterministic successful Google result while leaving the real quote,
+// serviceability, and fee calculations active; never require a live provider.
+jest.mock("../../src/utils/distanceCalculator", () => ({
+  ...jest.requireActual("../../src/utils/distanceCalculator"),
+  getGoogleRouteDistance: jest.fn(async () => ({
+    distanceMeters: 1800,
+    distanceKm: 1.8,
+    durationSeconds: 360,
+    durationMinutes: 6,
+    source: "google",
+  })),
+}));
+
 jest.mock("../../src/domains/payments/adapters/RazorpayAdapter", () => {
   class RazorpayAdapter {
     createOrder = jest.fn(async () => ({
@@ -23,7 +37,7 @@ jest.mock("../../src/domains/payments/adapters/RazorpayAdapter", () => {
     parseWebhook = jest.fn(({ rawBody }: { rawBody: Buffer }) => {
       const body = JSON.parse(rawBody.toString("utf8"));
       const p = body?.payload?.payment?.entity;
-      return { gateway: "RAZORPAY", type: "PAYMENT_CAPTURED", gatewayEventId: String(p?.id || ""), gatewayOrderId: String(p?.order_id || "") || undefined, amount: Number(p?.amount || 0) / 100, currency: "INR", occurredAt: new Date(), rawEvent: body };
+      return { gateway: "RAZORPAY", type: "PAYMENT_CAPTURED", gatewayEventId: String(p?.id || ""), gatewayPaymentId: String(p?.id || ""), gatewayOrderId: String(p?.order_id || "") || undefined, amount: Number(p?.amount || 0) / 100, currency: "INR", occurredAt: new Date(), rawEvent: body };
     });
   }
   return { RazorpayAdapter };
@@ -54,8 +68,8 @@ describe("Delivery reassignment: ownership transfers atomically; old rider locke
       images: [{ publicId: "t", url: "https://example.com/t.jpg", variants: { original: "https://example.com/t.jpg" } } as any], tags: [],
     } as any);
     const { Pincode } = await import("../../src/models/Pincode");
-    await Pincode.findOneAndUpdate({ pincode: "500001" }, { pincode: "500001", state: "Telangana", district: "Hyderabad", taluka: "Hyderabad" }, { upsert: true });
-    await User.updateOne({ _id: (customer as any)._id }, { $set: { addresses: [{ name: "C", phone: "9876543210", label: "Home", addressLine: "1 St", city: "Hyderabad", state: "Telangana", pincode: "500001", lat: 17.385, lng: 78.4867, isDefault: true, isGeocoded: true, coordsSource: "saved" }] } });
+    await Pincode.findOneAndUpdate({ pincode: "521235" }, { pincode: "521235", state: "Andhra Pradesh", district: "Nandigama", taluka: "Nandigama" }, { upsert: true });
+    await User.updateOne({ _id: (customer as any)._id }, { $set: { addresses: [{ name: "C", phone: "9876543210", label: "Home", addressLine: "1 St", city: "Nandigama", state: "Andhra Pradesh", pincode: "521235", lat: 17.0956, lng: 80.6089, isDefault: true, isGeocoded: true, coordsSource: "saved" }] } });
 
     await request(app).post("/api/cart/add").set(customerHeaders).send({ productId: String(product._id), quantity: 1 }).expect(200);
     const orderRes = await request(app).post("/api/orders").set(customerHeaders).set("x-idempotency-key", `re_order_${runId}`).send({ paymentMethod: "razorpay" }).expect(201);

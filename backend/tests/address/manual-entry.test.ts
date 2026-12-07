@@ -5,7 +5,12 @@ import { mockPincodeCheck, mockPincodeResolution } from '../helpers/mocks';
 
 const app = createTestApp();
 
-describe('Address Management - Manual Pincode Entry', () => {
+// These API flows authenticate through the PostgreSQL identity source of truth.
+// Keep them out of the safe Mongo-only suite; run them with the loopback PG
+// integration environment when that separately deferred runtime gate is enabled.
+const describePostgresIntegration = process.env.RUN_POSTGRES_INTEGRATION === "true" ? describe : describe.skip;
+
+describePostgresIntegration('Address Management - Manual Pincode Entry', () => {
   let authToken: string;
   let userId: string;
 

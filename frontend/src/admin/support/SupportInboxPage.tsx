@@ -1,6 +1,7 @@
 import { useState, type JSX } from "react";
 import {
   useGetSupportRequestsQuery,
+  useReplyToSupportRequestAsAdminMutation,
   useResolveSupportRequestMutation,
 } from "../../store/api";
 
@@ -21,12 +22,29 @@ function formatDate(iso?: string): string {
 
 export default function SupportInboxPage(): JSX.Element {
   const [filter, setFilter] = useState<StatusFilter>("OPEN");
-  const { data, isFetching, error, refetch } = useGetSupportRequestsQuery(
-    filter === "ALL" ? { limit: 100 } : { status: filter, limit: 100 }
+  const [page, setPage] = useState(1);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [reply, setReply] = useState("");
+  const { currentData: data, isFetching, error, refetch } = useGetSupportRequestsQuery(
+    filter === "ALL" ? { page, limit: 50 } : { status: filter, page, limit: 50 }
   );
   const [resolve, { isLoading: resolving }] = useResolveSupportRequestMutation();
+  const [sendReply, { isLoading: replying }] = useReplyToSupportRequestAsAdminMutation();
 
   const requests: any[] = data?.requests || [];
+  const pagination = data?.pagination;
+  const pages = Math.max(1, Number(pagination?.pages) || 1);
+
+  const onReply = async (id: string) => {
+    const message = reply.trim();
+    if (message.length < 3) return;
+    try {
+      await sendReply({ id, message }).unwrap();
+      setReply("");
+    } catch (e: any) {
+      window.alert(String(e?.data?.error || e?.message || "Failed to send reply"));
+    }
+  };
 
   const onResolve = async (id: string, status: "IN_PROGRESS" | "RESOLVED") => {
     const adminNote =
@@ -66,7 +84,7 @@ export default function SupportInboxPage(): JSX.Element {
             <button
               key={f.key}
               type="button"
-              onClick={() => setFilter(f.key)}
+              onClick={() => { setFilter(f.key); setPage(1); }}
               className={`rounded-full px-4 py-1.5 text-sm font-medium border ${
                 filter === f.key
                   ? "bg-blue-600 text-white border-blue-600"
@@ -80,8 +98,9 @@ export default function SupportInboxPage(): JSX.Element {
 
         <div className="mt-6">
           {error ? (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-              Failed to load support requests.
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+              <span>Failed to load support requests.</span>
+              <button type="button" onClick={() => refetch()} disabled={isFetching} className="font-semibold underline disabled:opacity-50">Retry</button>
             </div>
           ) : null}
 
@@ -129,6 +148,13 @@ export default function SupportInboxPage(): JSX.Element {
                           <span className="font-semibold">Resolution:</span> {r.adminNote}
                         </div>
                       ) : null}
+                      <button
+                        type="button"
+                        onClick={() => { setExpandedId(expandedId === String(r._id) ? null : String(r._id)); setReply(""); }}
+                        className="mt-3 text-sm font-semibold text-blue-700 hover:underline"
+                      >
+                        {expandedId === String(r._id) ? "Hide conversation" : "View conversation / reply"}
+                      </button>
                     </div>
 
                     {r.status !== "RESOLVED" ? (
@@ -154,10 +180,50 @@ export default function SupportInboxPage(): JSX.Element {
                       </div>
                     ) : null}
                   </div>
+                  {expandedId === String(r._id) ? (
+                    <div className="mt-4 border-t border-gray-100 pt-4">
+                      <div className="space-y-3" aria-label="Support conversation">
+                        {(Array.isArray(r.messages) ? r.messages : []).map((message: any, index: number) => (
+                          <div key={message._id || `${r._id}-${index}`} className="rounded bg-gray-50 p-3">
+                            <div className="mb-1 flex justify-between gap-3 text-xs text-gray-500">
+                              <span className="font-semibold uppercase">{message.authorRole || "requester"}</span>
+                              <time>{formatDate(message.createdAt)}</time>
+                            </div>
+                            <p className="whitespace-pre-wrap text-sm text-gray-800">{message.body}</p>
+                          </div>
+                        ))}
+                      </div>
+                      {r.status !== "RESOLVED" ? (
+                        <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                          <textarea
+                            value={reply}
+                            onChange={(event) => setReply(event.target.value)}
+                            maxLength={4000}
+                            rows={3}
+                            aria-label="Reply to support request"
+                            placeholder="Write a response"
+                            className="min-w-0 flex-1 rounded border border-gray-300 p-2 text-sm"
+                          />
+                          <button type="button" onClick={() => void onReply(String(r._id))} disabled={replying || reply.trim().length < 3} className="self-end rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                            {replying ? "Sending…" : "Send reply"}
+                          </button>
+                        </div>
+                      ) : <p className="mt-3 text-xs text-gray-500">This request is resolved and cannot receive replies.</p>}
+                    </div>
+                  ) : null}
                 </div>
               );
             })}
           </div>
+          {!error && pagination && Number(pagination.total) > 0 ? (
+            <div className="mt-5 flex items-center justify-between gap-3 text-sm text-gray-600">
+              <span>Page {pagination.page} of {pages} · {pagination.total} requests</span>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setPage((current) => Math.max(1, current - 1))} disabled={isFetching || page <= 1} className="rounded border border-gray-300 bg-white px-3 py-1.5 disabled:opacity-50">Previous</button>
+                <button type="button" onClick={() => setPage((current) => Math.min(pages, current + 1))} disabled={isFetching || page >= pages} className="rounded border border-gray-300 bg-white px-3 py-1.5 disabled:opacity-50">Next</button>
+              </div>
+            </div>
+          ) : null}
         </div>
       </div>
     </div>

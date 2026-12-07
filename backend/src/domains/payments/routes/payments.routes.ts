@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { authenticateToken } from '../../../middleware/auth';
+import { authenticateToken, requireRole } from '../../../middleware/auth';
 import { verifyPayment } from '../controllers/verificationController';
 import { getPaymentMetrics, resetPaymentMetrics } from '../controllers/metricsController';
 
@@ -39,13 +39,13 @@ router.get('/verify/:orderId', authenticateToken, verifyPayment);
  * Tracks payment success rate, verification time, polling attempts, and webhook delivery.
  * 
  * Authentication: Required (authenticateToken middleware)
- * Note: In production, this should be protected by admin-only middleware
+ * Authorization: Admin role required
  * 
  * @returns Payment metrics summary
  * 
  * Requirements: NFR-004 (Observability)
  */
-router.get('/metrics', authenticateToken, getPaymentMetrics);
+router.get('/metrics', authenticateToken, requireRole(['admin']), getPaymentMetrics);
 
 /**
  * POST /api/payments/metrics/reset
@@ -53,12 +53,12 @@ router.get('/metrics', authenticateToken, getPaymentMetrics);
  * Reset payment metrics (for testing/debugging).
  * 
  * Authentication: Required (authenticateToken middleware)
- * Note: In production, this should be protected by admin-only middleware
+ * Authorization: Admin role required
  * 
  * @returns Success message
  * 
  * Requirements: NFR-004 (Observability)
  */
-router.post('/metrics/reset', authenticateToken, resetPaymentMetrics);
+router.post('/metrics/reset', authenticateToken, requireRole(['admin']), resetPaymentMetrics);
 
 export default router;

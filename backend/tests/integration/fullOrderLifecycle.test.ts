@@ -2,6 +2,22 @@ import crypto from "crypto";
 import request from "supertest";
 import mongoose from "mongoose";
 
+// Orders require a Google road-distance quote. Keep the test deterministic and
+// local while exercising the real quote, serviceability, fee, and payment paths.
+jest.mock("../../src/utils/distanceCalculator", () => {
+  const actual = jest.requireActual("../../src/utils/distanceCalculator");
+  return {
+    ...actual,
+    getGoogleRouteDistance: jest.fn(async () => ({
+      distanceMeters: 1500,
+      distanceKm: 1.5,
+      durationSeconds: 300,
+      durationMinutes: 5,
+      source: "google",
+    })),
+  };
+});
+
 import app from "../../src/app";
 import { User } from "../../src/models/User";
 import { Product } from "../../src/models/Product";
@@ -53,6 +69,7 @@ jest.mock("../../src/domains/payments/adapters/RazorpayAdapter", () => {
           gateway: "RAZORPAY",
           type: "PAYMENT_CAPTURED",
           gatewayEventId: paymentId || gatewayOrderId || "unknown",
+          gatewayPaymentId: paymentId || undefined,
           gatewayOrderId: gatewayOrderId || undefined,
           amount: Number.isFinite(amountPaise) ? amountPaise / 100 : undefined,
           currency,
@@ -155,10 +172,10 @@ describe("Full Order Lifecycle - Integration", () => {
     // Ensure pincode is serviceable (orders.create depends on Pincode)
     const { Pincode } = await import("../../src/models/Pincode");
     await Pincode.create({
-      pincode: "500001",
-      state: "Telangana",
-      district: "Hyderabad",
-      taluka: "Hyderabad",
+      pincode: "521235",
+      state: "Andhra Pradesh",
+      district: "Nandigama",
+      taluka: "Nandigama",
     });
 
     // Attach address to customer
@@ -172,13 +189,13 @@ describe("Full Order Lifecycle - Integration", () => {
               phone: "9876543210",
               label: "Home",
               addressLine: "123 Test Street",
-              city: "Hyderabad",
-              state: "Telangana",
-              pincode: "500001",
-              postal_district: "Hyderabad",
-              admin_district: "Hyderabad",
-              lat: 17.385,
-              lng: 78.4867,
+              city: "Nandigama",
+              state: "Andhra Pradesh",
+              pincode: "521235",
+              postal_district: "Nandigama",
+              admin_district: "Nandigama",
+              lat: 17.0956,
+              lng: 80.6089,
               isDefault: true,
               isGeocoded: true,
               coordsSource: "saved",

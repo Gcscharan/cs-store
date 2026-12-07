@@ -14,7 +14,7 @@ import {
   Shield,
 } from "lucide-react";
 import { useGetProductByIdQuery } from "../store/api";
-import { useAddToCartMutation, useGetSimilarProductsQuery, useGetProductReviewsQuery, useCreateProductReviewMutation } from "../store/api";
+import { useAddToCartMutation, useGetSimilarProductsQuery, useGetProductReviewsQuery, useCreateProductReviewMutation, useGetWishlistQuery, useAddWishlistItemMutation, useRemoveWishlistItemMutation } from "../store/api";
 import { useSelector, useDispatch } from "react-redux";
 import { RootState } from "../store";
 import { addToCart, setCart } from "../store/slices/cartSlice";
@@ -23,6 +23,7 @@ import { useCartFeedback } from "../contexts/CartFeedbackContext";
 import OptimizedImage from "../components/OptimizedImage";
 import SkeletonProductDetail from "../components/SkeletonProductDetail";
 import { useLanguage } from "../contexts/LanguageContext";
+import { getAvailableProductQuantity } from "../utils/productAvailability";
 
 const ProductDetailPage = () => {
   const { id } = useParams<{ id: string }>();
@@ -49,8 +50,18 @@ const ProductDetailPage = () => {
   const { triggerGlobalConfirmation } = useCartFeedback();
 
   // Review state — real reviews from the backend (GET /products/:id/reviews).
-  const { data: reviewsData, isLoading: isLoadingReviews } =
-    useGetProductReviewsQuery({ productId: id || "" }, { skip: !id });
+  const [reviewPage, setReviewPage] = useState(1);
+  useEffect(() => setReviewPage(1), [id]);
+  const {
+    currentData: reviewsData,
+    isLoading: isLoadingReviews,
+    isFetching: isFetchingReviews,
+    isError: isReviewsError,
+    refetch: refetchReviews,
+  } = useGetProductReviewsQuery(
+    { productId: id || "", page: reviewPage, limit: 10 },
+    { skip: !id },
+  );
   const [createProductReview] = useCreateProductReviewMutation();
   const reviews = (reviewsData?.reviews || []).map((r: any) => ({
     id: r._id,
@@ -71,6 +82,14 @@ const ProductDetailPage = () => {
 
   // Check if it's a fallback product ID (starts with "fallback-")
   const isFallbackProduct = id?.startsWith("fallback-") || false;
+  const isCustomer = auth.user?.role === "customer";
+  const { currentData: wishlistData, isFetching: isLoadingWishlist } = useGetWishlistQuery(undefined, {
+    skip: !auth.isAuthenticated || !isCustomer || isFallbackProduct,
+  });
+  const [addWishlistItem, { isLoading: isAddingWishlistItem }] = useAddWishlistItemMutation();
+  const [removeWishlistItem, { isLoading: isRemovingWishlistItem }] = useRemoveWishlistItemMutation();
+  const wishlistProductIds = new Set((wishlistData?.items || []).map((item: any) => String(item.productId)));
+  const isWishlisted = Boolean(id && wishlistProductIds.has(String(id)));
 
   // Debug logging
   console.log("ProductDetailPage - Product ID:", id);
@@ -119,12 +138,13 @@ const ProductDetailPage = () => {
 
   // Safe similar products with defaults
   const similarProducts = similarProductsData?.products || [];
+  const availableQuantity = product ? getAvailableProductQuantity(product) : 0;
 
   const handleAddToCart = async () => {
     if (!product) return;
 
     // Block adding to cart when product is out of stock
-    if ((product.stock || 0) <= 0) {
+    if (availableQuantity <= 0) {
       showError("Out of Stock", "This item is currently out of stock.");
       return;
     }
@@ -210,10 +230,34 @@ const ProductDetailPage = () => {
     }
   };
 
-  const handleFavorite = () => {
-    const translatedName = getTranslatedName(product);
-    console.log(`Added ${translatedName} to favorites`);
-    // Implement favorite functionality
+  const handleWishlist = async () => {
+    if (!id || !product || isFallbackProduct) return;
+    if (!auth.isAuthenticated) {
+      setShowLoginPopup(true);
+      return;
+    }
+    if (!isCustomer) {
+      showError("Wishlist unavailable", "Only customer accounts can save products.");
+      return;
+    }
+    try {
+      if (isWishlisted) {
+        await removeWishlistItem(String(id)).unwrap();
+        success("Removed from wishlist");
+      } else {
+        await addWishlistItem(String(id)).unwrap();
+        success("Added to wishlist");
+      }
+    } catch (wishlistError: any) {
+      if (wishlistError?.status === 401) {
+        setShowLoginPopup(true);
+        return;
+      }
+      showError(
+        isWishlisted ? "Unable to remove from wishlist" : "Unable to save product",
+        "Please try again."
+      );
+    }
   };
 
   const handleShare = () => {
@@ -386,12 +430,17 @@ const ProductDetailPage = () => {
               {/* Overlay Icons */}
               <div className="absolute top-4 right-4 flex space-x-2">
                 <motion.button
+                  type="button"
                   whileHover={{ scale: 1.1 }}
                   whileTap={{ scale: 0.9 }}
-                  onClick={handleFavorite}
-                  className="p-2 bg-white/80 backdrop-blur-sm rounded-full shadow-lg hover:bg-white transition-colors"
+                  onClick={() => void handleWishlist()}
+                  disabled={!product || isLoadingWishlist || isAddingWishlistItem || isRemovingWishlistItem || isFallbackProduct}
+                  aria-label={isWishlisted ? "Remove from wishlist" : "Add to wishlist"}
+                  title={isWishlisted ? "Remove from wishlist" : "Add to wishlist"}
+                  aria-pressed={isWishlisted}
+                  className="p-2 bg-white/80 backdrop-blur-sm rounded-full shadow-lg hover:bg-white transition-colors disabled:opacity-60"
                 >
-                  <Heart className="h-5 w-5 text-gray-600 hover:text-red-500 transition-colors" />
+                  <Heart className={`h-5 w-5 transition-colors ${isWishlisted ? "fill-red-500 text-red-500" : "text-gray-600 hover:text-red-500"}`} />
                 </motion.button>
 
                 <motion.button
@@ -445,18 +494,18 @@ const ProductDetailPage = () => {
                   <input
                     type="number"
                     min="1"
-                    max={product?.stock || 1}
+                    max={availableQuantity || 1}
                     value={quantity}
                     onChange={(e) => {
                       const value = parseInt(e.target.value) || 1;
-                      const maxStock = product?.stock || 1;
+                      const maxStock = availableQuantity || 1;
                       setQuantity(Math.min(Math.max(1, value), maxStock));
                     }}
                     className="w-16 px-3 py-2 text-center border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
                   />
-                  {(product?.stock || 0) > 0 && (product?.stock || 0) <= 5 && (
+                  {availableQuantity > 0 && availableQuantity <= 5 && (
                     <span className="text-xs font-medium text-orange-600 bg-orange-50 px-2 py-1 rounded-full">
-                      Only {product.stock} left!
+                      Only {availableQuantity} left!
                     </span>
                   )}
                 </div>
@@ -466,12 +515,12 @@ const ProductDetailPage = () => {
                   {/* Add to Cart Button */}
                   <button
                     onClick={handleAddToCart}
-                    disabled={(product?.stock || 0) <= 0 || isAddingToCart}
+                    disabled={availableQuantity <= 0 || isAddingToCart}
                     className="bg-blue-600 text-white py-4 px-8 rounded-xl hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed transition-all duration-200 flex items-center justify-center space-x-3 shadow-lg hover:shadow-xl font-semibold text-lg flex-1"
                   >
                     <ShoppingCart className="h-6 w-6" />
                     <span>
-                      {(product?.stock || 0) <= 0
+                      {availableQuantity <= 0
                         ? "Out of Stock"
                         : isAddingToCart
                         ? "Adding..."
@@ -580,15 +629,15 @@ const ProductDetailPage = () => {
             <div className="flex items-center space-x-2">
               <div
                 className={`w-3 h-3 rounded-full ${
-                  (product?.stock || 0) > 0 ? "bg-green-500" : "bg-red-500"
+                  availableQuantity > 0 ? "bg-green-500" : "bg-red-500"
                 }`}
               ></div>
               <span
                 className={`text-sm font-medium ${
-                  (product?.stock || 0) > 0 ? "text-green-700" : "text-red-700"
+                  availableQuantity > 0 ? "text-green-700" : "text-red-700"
                 }`}
               >
-                {(product?.stock || 0) > 0 ? "In Stock" : "Out of Stock"}
+                {availableQuantity > 0 ? `In Stock (${availableQuantity})` : "Out of Stock"}
               </span>
             </div>
           </div>
@@ -674,8 +723,19 @@ const ProductDetailPage = () => {
 
           {/* Existing Reviews */}
           <div className="space-y-6">
-            {isLoadingReviews ? (
+            {isLoadingReviews || isFetchingReviews ? (
               <div className="text-center py-8 text-gray-500">Loading reviews...</div>
+            ) : isReviewsError ? (
+              <div className="bg-white rounded-xl shadow p-6 text-center text-gray-600">
+                <p>Reviews could not be loaded.</p>
+                <button
+                  type="button"
+                  onClick={() => void refetchReviews()}
+                  className="mt-3 text-blue-600 hover:text-blue-800 font-medium"
+                >
+                  Retry
+                </button>
+              </div>
             ) : reviews.length === 0 ? (
               <div className="bg-white rounded-xl shadow p-6 text-center text-gray-500">
                 No reviews yet. Be the first to review this product!
@@ -726,6 +786,29 @@ const ProductDetailPage = () => {
               ))
             )}
           </div>
+          {reviewsData?.pagination?.totalPages > 1 && !isReviewsError && (
+            <nav className="mt-6 flex items-center justify-center gap-4" aria-label="Review pages">
+              <button
+                type="button"
+                onClick={() => setReviewPage((page) => Math.max(1, page - 1))}
+                disabled={reviewPage <= 1 || isFetchingReviews}
+                className="rounded border px-4 py-2 disabled:opacity-50"
+              >
+                Previous
+              </button>
+              <span className="text-sm text-gray-600">
+                Page {reviewsData.pagination.currentPage} of {reviewsData.pagination.totalPages}
+              </span>
+              <button
+                type="button"
+                onClick={() => setReviewPage((page) => Math.min(reviewsData.pagination.totalPages, page + 1))}
+                disabled={reviewPage >= reviewsData.pagination.totalPages || isFetchingReviews}
+                className="rounded border px-4 py-2 disabled:opacity-50"
+              >
+                Next
+              </button>
+            </nav>
+          )}
         </div>
 
         {/* Similar Products */}

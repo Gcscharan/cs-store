@@ -1,5 +1,6 @@
 import jwt from "jsonwebtoken";
 import { User } from "../../src/models/User";
+import { registerMongoIdentityFixture } from "./mongoIdentityFixtureStore";
 
 export async function createTestUser(overrides: any = {}) {
   const hashedPassword = await require("bcryptjs").hash("password123", 10);
@@ -11,7 +12,7 @@ export async function createTestUser(overrides: any = {}) {
     ? overrides.referralCode 
     : `REF${Date.now()}${Math.random().toString(36).substr(2, 5).toUpperCase()}`;
   
-  return await User.create({
+  const user = await User.create({
     name: "Test User",
     phone: uniquePhone,
     referralCode: uniqueReferralCode,
@@ -19,6 +20,8 @@ export async function createTestUser(overrides: any = {}) {
     role: "customer",
     ...overrides,
   });
+  registerMongoIdentityFixture(user);
+  return user;
 }
 
 export async function createTestAdmin(overrides: any = {}) {
@@ -31,7 +34,7 @@ export async function createTestAdmin(overrides: any = {}) {
     ? overrides.referralCode 
     : `REF${Date.now()}${Math.random().toString(36).substr(2, 5).toUpperCase()}`;
   
-  return await User.create({
+  const user = await User.create({
     name: "Admin User",
     phone: uniquePhone,
     referralCode: uniqueReferralCode,
@@ -40,6 +43,8 @@ export async function createTestAdmin(overrides: any = {}) {
     isAdmin: true,
     ...overrides,
   });
+  registerMongoIdentityFixture(user);
+  return user;
 }
 
 export function generateAuthToken(user: any) {

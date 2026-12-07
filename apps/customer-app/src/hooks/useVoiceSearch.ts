@@ -221,7 +221,6 @@ export function useVoiceSearch(
 
   // ─── Native Event: result (partials + final) ──────────────────
   useSpeechRecognitionEvent('result', async event => {
-    console.log("🎯 RAW EVENT:", JSON.stringify(event, null, 2));
     
     const raw =
       event.results?.[0]?.transcript ||
@@ -236,7 +235,8 @@ export function useVoiceSearch(
     // STEP 1: Apply backend-controlled voice correction (with experiment support)
     try {
       // Generate idempotent request ID to prevent duplicate processing on timeout/retry
-      const requestId = `${userId || 'anon'}:${raw}:${Date.now()}`;
+      // Use a non-content identifier so transcripts do not persist in request IDs/logs.
+      const requestId = `${userId || 'anon'}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
       
       const correctionResult = await correctVoiceQueryMutation({
         query: raw,
@@ -248,14 +248,11 @@ export function useVoiceSearch(
         text = correctionResult.corrected;
         
         console.log('[VoiceSearch] ✅ Backend correction applied:', {
-          original: raw,
-          corrected: correctionResult.corrected,
           confidence: correctionResult.confidence,
           source: correctionResult.source,
           variant: correctionResult.variant,
           experimentName: correctionResult.experimentName,
           thresholdUsed: correctionResult.thresholdUsed,
-          requestId,
         });
       } else {
         // No correction found, use original
@@ -263,15 +260,13 @@ export function useVoiceSearch(
       }
     } catch (error) {
       // Backend correction failed, fallback to local correction for resilience
-      console.warn('[VoiceSearch] ⚠️ Backend correction failed, using local fallback:', error);
+      console.warn('[VoiceSearch] Backend correction failed; using local fallback', error instanceof Error ? error.name : 'UnknownError');
       
       try {
         const localResult = localCorrectVoiceQuery(raw, 0.6);
         if (localResult.matched) {
           text = localResult.corrected;
           console.log('[VoiceSearch] ✅ Local fallback correction applied:', {
-            original: raw,
-            corrected: localResult.corrected,
             confidence: localResult.confidence,
           });
         } else {

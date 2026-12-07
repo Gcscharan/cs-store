@@ -9,6 +9,8 @@ import { PendingUserRepository } from "../repositories/PendingUserRepository";
 import mongoose from "mongoose";
 import { verifyOtp } from "../../security/controllers/otpController";
 import * as jwt from "jsonwebtoken";
+import { deleteAccountAcrossStores } from "../../identity/services/accountDeletionService";
+import { IdentityRepository } from "../../../postgres/identityRepository";
 
 // Token expiry configuration
 const ACCESS_TOKEN_EXPIRY = process.env.ACCESS_TOKEN_EXPIRY || "24h";
@@ -157,15 +159,35 @@ export class UserAccountService {
         throw new Error("Pending signup not found for this phone");
       }
 
+      const canonicalPhone = String(pendingUser.phone || phone).replace(/\D/g, "");
+      const canonicalId = new mongoose.Types.ObjectId();
+      const identities = new IdentityRepository();
+      await identities.create({
+        _id: canonicalId.toHexString(),
+        name: pendingUser.name,
+        email: pendingUser.email || null,
+        phone: canonicalPhone,
+        passwordHash: pendingUser.passwordHash,
+        role: "customer",
+        status: "active",
+        mobileVerified: true,
+        isProfileComplete: Boolean(pendingUser.name && canonicalPhone),
+      });
       const user = new (await import("../../../models/User")).User({
+        _id: canonicalId,
         name: pendingUser.name,
         email: pendingUser.email,
-        phone: pendingUser.phone,
+        phone: canonicalPhone,
         passwordHash: pendingUser.passwordHash,
         addresses: pendingUser.addresses || [],
         mobileVerified: true,
       });
-      await this.userRepository.save(user);
+      try {
+        await this.userRepository.save(user);
+      } catch (error) {
+        await identities.delete(canonicalId.toHexString()).catch(() => undefined);
+        throw error;
+      }
 
       await this.pendingUserRepository.deleteOne({ _id: pendingUser._id });
       await this.otpRepository.deleteMany({ phone, type: "verification", isUsed: false });
@@ -207,79 +229,20 @@ export class UserAccountService {
   }
 
   async deleteAccount(userId: string): Promise<AccountDeletionResult> {
-    const session = await mongoose.startSession();
-    
-    try {
-      const user = await this.userRepository.findById(userId, session);
-      if (!user) {
-        throw new Error("User not found");
-      }
-
-      await session.startTransaction();
-
-      const cartDeleteResult = await this.cartRepository.deleteMany({ userId }, session);
-
-      const orderAnonymizeResult = await this.orderRepository.updateMany(
-        { userId },
-        {
-          $set: {
-            userId: null,
-            "address.name": "DELETED_USER",
-            "address.phone": "DELETED_USER",
-          },
-          $unset: {
-            customerName: "",
-            customerEmail: "",
-            customerPhone: "",
-          }
-        },
-        {},
-        session
-      );
-
-      // Preserve historical payments (do not delete)
-      const paymentDeleteResult = { deletedCount: 0 } as any;
-
-      const otpDeleteResult = await this.otpRepository.deleteMany({ phone: user.phone }, session);
-
-      const notificationDeleteResult = await this.notificationRepository.deleteMany({ userId }, session);
-
-      await this.userRepository.findByIdAndUpdate(
-        userId,
-        {
-          $set: {
-            isDeleted: true,
-            deletedAt: new Date(),
-            status: "suspended",
-          },
-        },
-        { new: true },
-        session
-      );
-
-      await session.commitTransaction();
-
-      return {
-        success: true,
-        message: "Account deleted successfully. All personal data has been removed.",
-        forceLogout: true,
-        details: {
-          cartsDeleted: cartDeleteResult.deletedCount,
-          ordersAnonymized: orderAnonymizeResult.modifiedCount,
-          paymentsDeleted: paymentDeleteResult.deletedCount,
-          otpsDeleted: otpDeleteResult.deletedCount,
-          notificationsDeleted: notificationDeleteResult.deletedCount,
-          userDeleted: true,
-        }
-      };
-
-    } catch (error) {
-      await session.abortTransaction();
-      logger.error("Error deleting account:", error);
-      throw error;
-    } finally {
-      session.endSession();
-    }
+    const result = await deleteAccountAcrossStores(userId);
+    return {
+      success: result.deactivated,
+      message: "Account deactivated successfully; financial history preserved.",
+      forceLogout: result.deactivated,
+      details: {
+        cartsDeleted: 0,
+        ordersAnonymized: 0,
+        paymentsDeleted: 0,
+        otpsDeleted: 0,
+        notificationsDeleted: 0,
+        userDeleted: false,
+      },
+    };
   }
 
   async getNotificationPreferences(userId: string): Promise<NotificationPreferencesResponse> {

@@ -22,7 +22,7 @@ export class PushNotificationService {
     try {
       const user = await User.findById(userId).select('expoPushToken notificationPreferences');
       if (!user || !user.expoPushToken) {
-        logger.debug(`User ${userId} has no push token, skipping notification`);
+        logger.debug('Push notification skipped because the recipient has no registered token');
         return;
       }
 
@@ -31,7 +31,7 @@ export class PushNotificationService {
       const myOrdersEnabled = user.notificationPreferences?.push?.categories?.myOrders !== false;
 
       if (!pushEnabled || !myOrdersEnabled) {
-        logger.debug(`User ${userId} has disabled push notifications for orders`);
+        logger.debug('Push notification skipped because recipient preferences disable this category');
         return;
       }
 
@@ -42,7 +42,9 @@ export class PushNotificationService {
         data,
       });
     } catch (error) {
-      logger.error(`Error sending push notification to user ${userId}:`, error);
+      logger.error('Push notification dispatch failed', {
+        errorClass: error instanceof Error ? error.name : 'UnknownError',
+      });
     }
   }
 
@@ -61,15 +63,19 @@ export class PushNotificationService {
         body: JSON.stringify(payload),
       });
 
-      const result = await response.json();
+      await response.json();
       
       if (response.ok) {
-        logger.info(`Push notification sent successfully to ${payload.to}`);
+        logger.info('Push notification provider accepted the request');
       } else {
-        logger.error(`Failed to send push notification to ${payload.to}:`, result);
+        logger.error('Push notification provider rejected the request', {
+          status: response.status,
+        });
       }
     } catch (error) {
-      logger.error(`Error in sendExpoNotification:`, error);
+      logger.error('Push notification transport failed', {
+        errorClass: error instanceof Error ? error.name : 'UnknownError',
+      });
     }
   }
 }

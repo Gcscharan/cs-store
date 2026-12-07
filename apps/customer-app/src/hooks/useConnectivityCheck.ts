@@ -45,30 +45,15 @@ export const useConnectivityCheck = () => {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), INITIAL_TIMEOUT);
 
-        let response: Response;
-        try {
-          response = await fetch(healthUrl, {
-            method: 'GET',
-            signal: controller.signal,
-            headers: {
-              'Accept': 'application/json',
-              'Cache-Control': 'no-cache',
-              'ngrok-skip-browser-warning': 'true'
-            }
-          });
-        } catch (fetchErr: any) {
-          // If /api/health fails, try the root /health endpoint
-          clearTimeout(timeoutId);
-          const rootHealthUrl = BASE_URL.replace(/\/api$/, '') + '/health';
-          const controller2 = new AbortController();
-          const timeoutId2 = setTimeout(() => controller2.abort(), INITIAL_TIMEOUT);
-          response = await fetch(rootHealthUrl, {
-            method: 'GET',
-            signal: controller2.signal,
-            headers: { 'Accept': 'application/json', 'Cache-Control': 'no-cache' }
-          });
-          clearTimeout(timeoutId2);
-        }
+        const response = await fetch(healthUrl, {
+          method: 'GET',
+          signal: controller.signal,
+          headers: {
+            'Accept': 'application/json',
+            'Cache-Control': 'no-cache',
+            'ngrok-skip-browser-warning': 'true'
+          }
+        });
 
         clearTimeout(timeoutId);
 
@@ -97,7 +82,7 @@ export const useConnectivityCheck = () => {
             status: response.status 
           });
           
-          const contentType = response.headers.get('content-type') || '';
+          const contentType = response.headers?.get?.('content-type') || '';
           let errorText = '';
           try {
             if (contentType.includes('text/html') || contentType.includes('text/plain')) {
@@ -135,7 +120,7 @@ export const useConnectivityCheck = () => {
         if (error.name === 'AbortError') {
           errorMessage = 'Connection timeout - server is not responding';
         } else if (error.message?.includes('Network request failed')) {
-          errorMessage = 'Network error - please check your WiFi connection';
+            errorMessage = 'Network error - please check your WiFi connection';
         }
 
         setStatus(prev => ({

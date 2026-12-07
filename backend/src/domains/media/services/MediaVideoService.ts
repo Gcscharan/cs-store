@@ -1,4 +1,5 @@
 import { CloudinaryProvider } from "../providers/CloudinaryProvider";
+import { assertProductMediaUnreferenced } from "./productMediaOwnership";
 
 export type VideoUploadResult = {
   url: string;
@@ -23,9 +24,18 @@ export class MediaVideoService {
 
     return {
       url: result.secure_url,
-      thumbnail: undefined,
-      duration: undefined,
+      thumbnail: CloudinaryProvider.url(result.public_id, {
+        resource_type: 'video',
+        format: 'jpg',
+        transformation: [{ start_offset: '0' }],
+      }),
+      duration: result.duration,
       publicId: result.public_id,
     };
+  }
+
+  async deleteProductVideo(publicId: string): Promise<boolean> {
+    await assertProductMediaUnreferenced(publicId, 'video');
+    return CloudinaryProvider.deleteAsset(publicId, 'video');
   }
 }

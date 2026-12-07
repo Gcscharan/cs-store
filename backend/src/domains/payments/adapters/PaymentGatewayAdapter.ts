@@ -22,9 +22,9 @@ export type NormalizedWebhookEventType =
 export interface NormalizedWebhookEvent {
   gateway: PaymentGateway;
   type: NormalizedWebhookEventType;
-  gatewayEventId: string;
+  gatewayEventId: string;          // provider webhook delivery/event ID
   gatewayOrderId?: string;
-  gatewayPaymentId?: string;     // payment the event refers to
+  gatewayPaymentId?: string;       // payment entity ID the event refers to
   gatewayRefundId?: string;      // refund id (REFUND_PROCESSED only)
   refundRequestId?: string;      // our RefundRequest id, echoed via refund notes
   amount?: number;

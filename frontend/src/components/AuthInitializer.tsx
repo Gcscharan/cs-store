@@ -58,9 +58,9 @@ export default function AuthInitializer({ children }: AuthInitializerProps) {
       const httpStatus = (error as any)?.status;
       const originalStatus = (error as any)?.originalStatus;
 
-      // Only logout on actual authentication failures
-      const isAuthError = httpStatus === 401 || httpStatus === 403 || httpStatus === 404 ||
-                         originalStatus === 401 || originalStatus === 403 || originalStatus === 404;
+      // 401 means the credential is no longer valid. Authorization failures,
+      // missing routes, and transient server errors do not invalidate a token.
+      const isAuthError = httpStatus === 401 || originalStatus === 401;
       
       if (isAuthError) {
         console.warn('🔐 AUTH INITIALIZER: Token invalid, logging out', {
@@ -70,14 +70,14 @@ export default function AuthInitializer({ children }: AuthInitializerProps) {
         hasValidated.current = true;
         setTimeout(() => dispatch(logout()), 0);
       } else {
-        // Network/server error - keep status as LOADING for retry, but mark validated to prevent loop
+        // Keep the existing session and unblock the app. Protected API routes
+        // still enforce authorization independently of this client-side state.
         console.warn('🔐 AUTH INITIALIZER: Non-auth error, keeping state', {
           httpStatus,
           originalStatus,
         });
         hasValidated.current = true;
-        // Set to UNAUTHENTICATED to unblock the app
-        setTimeout(() => dispatch(setStatus("UNAUTHENTICATED")), 0);
+        setTimeout(() => dispatch(setStatus("ACTIVE")), 0);
       }
     }
 

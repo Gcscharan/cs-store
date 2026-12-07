@@ -119,7 +119,7 @@ class VoiceLearningEngine {
    */
   private async syncWithBackend(userId: string): Promise<void> {
     try {
-      console.log('[Learning] Syncing with backend for user:', userId);
+    console.log('[Learning] Syncing voice preferences with backend');
       
       // Get API base URL from baseApi
       const apiUrl = BASE_URL;

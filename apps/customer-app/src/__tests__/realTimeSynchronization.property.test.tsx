@@ -12,7 +12,7 @@
 
 import fc from 'fast-check';
 import { socketClient } from '../services/socketClient';
-import { createOrderListUpdater, updateSingleOrderState } from '../utils/orderStateUtils';
+import { createOrderListUpdater, updateSingleOrderState, getAllowedActions } from '../utils/orderStateUtils';
 
 // Arbitraries for property-based testing
 const orderStatusArbitrary = fc.constantFrom(
@@ -40,8 +40,8 @@ const orderArbitrary = fc.record({
     price: fc.integer({ min: 1, max: 10000 }),
   }), { minLength: 1, maxLength: 5 }),
   totalAmount: fc.integer({ min: 1, max: 50000 }),
-  createdAt: fc.date().map(d => d.toISOString()),
-});
+  createdAt: fc.date({ noInvalidDate: true }).map(d => d.toISOString()),
+}).map(order => ({ ...order, orderStatus: order.status, allowedActions: getAllowedActions(order.status) }));
 
 const orderStatusChangeEventArbitrary = fc.record({
   orderId: fc.string({ minLength: 10, maxLength: 24 }),
@@ -49,7 +49,7 @@ const orderStatusChangeEventArbitrary = fc.record({
   to: orderStatusArbitrary,
   actorRole: fc.constantFrom('CUSTOMER', 'DELIVERY_PARTNER', 'ADMIN'),
   actorId: fc.string({ minLength: 5, maxLength: 24 }),
-  timestamp: fc.date().map(d => d.toISOString()),
+  timestamp: fc.date({ noInvalidDate: true }).map(d => d.toISOString()),
   order: orderArbitrary,
 });
 
@@ -61,9 +61,9 @@ const orderAssignmentEventArbitrary = fc.record({
     phone: fc.string({ minLength: 10, maxLength: 15 }),
     vehicleType: fc.constantFrom('BIKE', 'CAR', 'SCOOTER'),
   }),
-  timestamp: fc.date().map(d => d.toISOString()),
+  timestamp: fc.date({ noInvalidDate: true }).map(d => d.toISOString()),
   order: orderArbitrary,
-});
+}).map(event => ({ ...event, order: { ...event.order, _id: event.orderId } }));
 
 describe('Real-Time Synchronization Property-Based Tests', () => {
   describe('Order State Update Properties', () => {
@@ -140,7 +140,7 @@ describe('Real-Time Synchronization Property-Based Tests', () => {
         (statusChangeEvent, orderList) => {
           // Ensure event targets an order in the list
           const targetOrder = orderList[0];
-          const event = { ...statusChangeEvent, orderId: targetOrder._id };
+          const event = { ...statusChangeEvent, orderId: targetOrder._id, order: { ...statusChangeEvent.order, _id: targetOrder._id, status: statusChangeEvent.to, orderStatus: statusChangeEvent.to } };
           
           // Simulate socket event processing
           let eventProcessed = false;
@@ -333,9 +333,9 @@ describe('Real-Time Synchronization Property-Based Tests', () => {
           const expectedActionsByStatus: Record<string, string[]> = {
             'CREATED': ['CONFIRM', 'CANCEL'],
             'CONFIRMED': ['PACK', 'CANCEL'],
-            'PACKED': ['ASSIGN', 'CANCEL'],
-            'ASSIGNED': ['START_DELIVERY', 'CANCEL'],
-            'IN_TRANSIT': ['MARK_DELIVERED'],
+            'PACKED': ['ASSIGN'],
+            'ASSIGNED': ['UNASSIGN'],
+            'IN_TRANSIT': [],
             'DELIVERED': [],
             'CANCELLED': [],
           };
@@ -348,6 +348,8 @@ describe('Real-Time Synchronization Property-Based Tests', () => {
             !expectedActions.includes(action) && action !== 'CANCEL'
           );
           
+          expect(invalidActions).toEqual([]);
+
           // 2. Actions are reasonable for the status
           if (status === 'DELIVERED' || status === 'CANCELLED') {
             // Terminal states should have no or minimal actions

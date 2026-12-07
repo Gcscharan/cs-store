@@ -220,7 +220,7 @@ export const generatePaymentOTP = async (req: Request, res: Response) => {
       paymentResponse.otp = otp;
       paymentResponse.phone = user.phone;
       paymentResponse.note = "MOCK_OTP mode enabled - OTP included in response";
-    } else if (process.env.NODE_ENV === "development") {
+    } else if (process.env.NODE_ENV === "development" && process.env.MOCK_OTP === "true") {
       logger.info(`💳 Development PAYMENT OTP for order ${orderId}: ${otp}`);
       paymentResponse.otp = otp; 
       paymentResponse.phone = user.phone;
@@ -336,14 +336,11 @@ export const resendPaymentOTP = async (req: Request, res: Response) => {
     }
 
     const response: any = { message: "OTP resent successfully", expiresIn: 600 };
-    if (process.env.MOCK_OTP === "true") {
+    if (process.env.NODE_ENV === "development" && process.env.MOCK_OTP === "true") {
       response.mock = true;
       response.otp = newOtp;
       response.phone = user.phone;
       response.note = "MOCK_OTP mode enabled - OTP included in response";
-    } else if (process.env.NODE_ENV === "development") {
-      response.otp = newOtp;
-      response.note = "OTP included in response for development only";
     }
 
     return res.status(200).json(response);

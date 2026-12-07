@@ -9,16 +9,18 @@ import toast from "react-hot-toast";
 
 const ProductCreatePage: React.FC = () => {
   const navigate = useNavigate();
-  const { isAuthenticated } = useSelector((state: RootState) => state.auth);
+  const { isAuthenticated, user, loading } = useSelector((state: RootState) => state.auth);
   const [createProduct, { isLoading }] = useCreateProductMutation();
   const [images, setImages] = useState<File[]>([]);
 
   // Redirect if not authenticated
   React.useEffect(() => {
-    if (!isAuthenticated) {
-      navigate("/login");
+    if (loading) return;
+    const isAdmin = !!(user?.isAdmin || user?.role === "admin");
+    if (!isAuthenticated || !isAdmin) {
+      navigate(isAuthenticated ? "/admin" : "/login", { replace: true });
     }
-  }, [isAuthenticated, navigate]);
+  }, [isAuthenticated, user, loading, navigate]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

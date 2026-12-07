@@ -97,10 +97,9 @@ const DeliveryHelpCenterPage: React.FC = () => {
         message: trimmed,
         contactPhone: phone || undefined,
       }).unwrap();
-      success("Request submitted", "Our support team will reach out soon.");
+      success("Request submitted", "Your support request has been recorded.");
       closeModal();
     } catch (err: any) {
-      console.error("Support request failed:", err);
       if (err?.status === 401) {
         navigate("/delivery/login");
       } else {

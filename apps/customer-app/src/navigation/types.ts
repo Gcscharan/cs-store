@@ -75,6 +75,7 @@ export type OrdersStackParamList = {
 // Profile Stack
 export type ProfileStackParamList = {
   Profile: undefined;
+  Wishlist: undefined;
   EditProfile: undefined;
   Addresses: undefined;
   AddAddress: { addressId?: string };
@@ -89,6 +90,7 @@ export type RootStackParamList = {
   Main: NavigatorScreenParams<MainTabParamList>;
   // Modal screens that appear over tabs
   ProductDetail: { productId: string };
+  Wishlist: undefined;
   OrderTracking: { orderId: string };
   OrderSuccess: { orderId: string };
   OrderDetail: { orderId: string };

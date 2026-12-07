@@ -385,6 +385,12 @@ describe('Task 12.3: Guardrail Monitoring', () => {
 
     await VoiceMetrics.insertMany([...metricsA, ...metricsB]);
 
+    const guardrailResults = await getExperimentResults('guardrail_test');
+    expect(guardrailResults.guardrailCheck.shouldStop).toBe(true);
+    expect(guardrailResults.guardrailCheck.violations).toEqual(
+      expect.arrayContaining([expect.objectContaining({ variant: 'B', metric: 'latency' })])
+    );
+
     const result = await autoStopIfGuardrailsViolated('guardrail_test');
 
     expect(result.stopped).toBe(true);

@@ -31,7 +31,14 @@ function walkTsFiles(rootDir: string): string[] {
 
     for (const ent of entries) {
       const name = ent.name;
-      if (name === "node_modules" || name === "dist" || name === "coverage" || name === ".git") continue;
+      if (
+        name === "node_modules" ||
+        name === "dist" ||
+        name === "coverage" ||
+        name === ".git" ||
+        name === "tests" ||
+        name === "__tests__"
+      ) continue;
 
       const full = path.join(dir, name);
       if (ent.isDirectory()) {

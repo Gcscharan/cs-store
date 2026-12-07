@@ -4,6 +4,14 @@ export interface CartItem {
   price: number;
   image: string;
   quantity: number;
+  /** Physical Product.stock from the authoritative backend record. */
+  stock?: number;
+  /** Product quantity reserved by active order reservations. */
+  reservedStock?: number;
+  /** max(0, stock - reservedStock), used for customer availability. */
+  availableStock?: number;
+  isOutOfStock?: boolean;
+  hasInsufficientStock?: boolean;
 }
 
 export interface Cart {

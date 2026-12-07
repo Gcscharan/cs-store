@@ -126,7 +126,6 @@ export const resolvePincodeDetails = async (
     const cached = await cacheService.get(cacheKey);
     if (cached) {
       logInfo('PINCODE_CACHE_HIT', {
-        pincode,
         source: 'cache',
         duration: Date.now() - startTime,
       });
@@ -162,7 +161,6 @@ export const resolvePincodeDetails = async (
         }
         
         logInfo('PINCODE_LOOKUP', {
-          pincode,
           source: pincodeStorageProvider,
           cacheHit: false,
           found: true,
@@ -175,9 +173,8 @@ export const resolvePincodeDetails = async (
   } catch (error) {
     // Log DB error (should not reach here with circuit breaker, but keep for safety)
     logError('PINCODE_LOOKUP_ERROR', {
-      pincode,
       source: pincodeStorageProvider,
-      error: error instanceof Error ? error.message : 'Unknown error',
+      errorType: error instanceof Error ? error.name : 'UnknownError',
       duration: Date.now() - startTime,
     });
     // Fall through to CSV fallback
@@ -201,7 +198,6 @@ export const resolvePincodeDetails = async (
     }
     
     logInfo('PINCODE_LOOKUP', {
-      pincode,
       source: 'csv_fallback',
       cacheHit: false,
       found: true,
@@ -213,7 +209,6 @@ export const resolvePincodeDetails = async (
 
   // 4. Not found anywhere
   logWarn('PINCODE_NOT_FOUND', {
-    pincode,
     source: 'all',
     duration: Date.now() - startTime,
   });

@@ -1,0 +1,13 @@
+module.exports = {
+  preset: "ts-jest",
+  testEnvironment: "node",
+  roots: ["<rootDir>/src"],
+  testMatch: ["**/providerAdapters.contract.integration.test.ts", "**/redis.loopback.integration.test.ts"],
+  transform: {
+    "^.+\\.ts$": ["ts-jest", { tsconfig: { isolatedModules: true, noImplicitAny: false, strictNullChecks: false, skipLibCheck: true, noEmit: true } }],
+  },
+  moduleFileExtensions: ["ts", "js", "json"],
+  clearMocks: true,
+  restoreMocks: true,
+  watchman: false,
+};

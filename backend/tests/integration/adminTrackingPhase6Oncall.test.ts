@@ -69,14 +69,14 @@ describe("Phase 6 on-call & escalation admin APIs", () => {
 
     // Notes (OPS_ADMIN)
     await request(app)
-      .post(`/admin/tracking/oncall/incidents/${incidentId}/notes`)
+      .post(`/api/admin/tracking/oncall/incidents/${incidentId}/notes`)
       .set(headers)
       .send({ text: "handoff: investigating stale pings" })
       .expect(200);
 
     // Timeline read
     const timeline = await request(app)
-      .get(`/admin/tracking/oncall/incidents/${incidentId}/timeline`)
+      .get(`/api/admin/tracking/oncall/incidents/${incidentId}/timeline`)
       .set(headers)
       .expect(200);
     expect(timeline.body.count).toBeGreaterThan(0);
@@ -94,7 +94,7 @@ describe("Phase 6 on-call & escalation admin APIs", () => {
       .expect(403);
 
     await request(app)
-      .post(`/admin/tracking/oncall/incidents/${incidentId}/notes`)
+      .post(`/api/admin/tracking/oncall/incidents/${incidentId}/notes`)
       .set(headers)
       .send({ text: "should be blocked" })
       .expect(403);

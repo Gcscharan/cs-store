@@ -8,6 +8,7 @@ import { Order } from "../../../models/Order";
 import { InventoryReservation } from "../../../models/InventoryReservation";
 import { RazorpayAdapter } from "../adapters/RazorpayAdapter";
 import { appendLedgerEntry } from "./ledgerService";
+import { LedgerEntry } from "../models/LedgerEntry";
 import * as paymentIntentStateMachine from "./paymentIntentStateMachine";
 import { finalizeOrderOnCapturedPayment } from "./orderPaymentFinalizer";
 import { inventoryReservationService } from "../../orders/services/inventoryReservationService";
@@ -21,6 +22,17 @@ import { stableEventId } from "../../events/eventId";
 import { createPaymentSuccessEvent, createPaymentFailedEvent } from "../../events/payment.events";
 import { RefundRequest } from "../models/RefundRequest";
 import { markRefundCompleted, executeRefund } from "../refunds/refundService";
+
+/**
+ * Keep captured-payment finalization behind the canonical payment processor.
+ * The polling controller first verifies the capture with Razorpay and commits
+ * its inventory transaction, then delegates the final atomic order update here.
+ */
+export async function finalizeCapturedOrderFromPolling(
+  args: Parameters<typeof finalizeOrderOnCapturedPayment>[0]
+): Promise<{ updated: boolean }> {
+  return finalizeOrderOnCapturedPayment(args);
+}
 
 export async function processRazorpayWebhook(args: {
   rawBody: Buffer;
@@ -72,7 +84,7 @@ export async function processRazorpayWebhook(args: {
   paymentMetricsService.trackWebhookReceived({
     eventType: String((event as any)?.type || ''),
     razorpayOrderId: String((event as any)?.gatewayOrderId || ''),
-    razorpayPaymentId: String((event as any)?.gatewayEventId || ''),
+    razorpayPaymentId: String((event as any)?.gatewayPaymentId || ''),
   });
 
   if (event.type !== "PAYMENT_CAPTURED" && event.type !== "PAYMENT_FAILED" && event.type !== "REFUND_PROCESSED") {
@@ -83,6 +95,10 @@ export async function processRazorpayWebhook(args: {
   const gatewayEventId = String(event.gatewayEventId || "").trim();
   if (!gatewayEventId) {
     return { ok: false, statusCode: 400, message: "Missing gateway event id" };
+  }
+  const gatewayPaymentId = String(event.gatewayPaymentId || "").trim();
+  if (event.type !== "REFUND_PROCESSED" && !gatewayPaymentId) {
+    return { ok: false, statusCode: 400, message: "Missing gateway payment id" };
   }
 
   // ── Refund webhook: confirm a refund actually moved money at the gateway ──
@@ -98,6 +114,10 @@ export async function processRazorpayWebhook(args: {
     event.type === "PAYMENT_FAILED"
       ? `razorpay:payment.failed:${gatewayEventId}`
       : `razorpay:payment.captured:${gatewayEventId}`;
+  const ledgerDedupeKey =
+    event.type === "PAYMENT_FAILED"
+      ? `razorpay:payment.failed:${gatewayPaymentId}`
+      : `razorpay:payment.captured:${gatewayPaymentId}`;
 
   // Inbox idempotency (safe on retries)
   try {
@@ -176,27 +196,47 @@ export async function processRazorpayWebhook(args: {
   let capturedNoStockOrderId = "";
   try {
     await session.withTransaction(async () => {
-      // Ledger append (append-only, dedupe by dedupeKey)
-      await appendLedgerEntry({
-        paymentIntentId: String(intent._id),
-        orderId: String(intent.orderId),
-        gateway: "RAZORPAY",
-        eventType: event.type === "PAYMENT_FAILED" ? "FAIL" : "CAPTURE",
-        amount: Number(event.amount || intent.amount || 0),
-        currency: String(event.currency || (intent as any).currency || "INR"),
-        gatewayEventId,
-        dedupeKey,
-        occurredAt: event.occurredAt,
-        raw: event.rawEvent,
-        session,
-      });
-
       const freshIntent = await PaymentIntent.findById(intent._id).session(session);
       if (!freshIntent) {
         throw new Error("PaymentIntent not found");
       }
 
+      // Failed payments can have multiple gateway attempts; keep their normal
+      // event-key idempotency. Captures are handled after the PaymentIntent
+      // write below so distinct notifications for one capture serialize on the
+      // same intent before touching the ledger's one-capture-per-intent index.
+      if (event.type === "PAYMENT_FAILED") {
+        await appendLedgerEntry({
+          paymentIntentId: String(intent._id),
+          orderId: String(intent.orderId),
+          gateway: "RAZORPAY",
+          eventType: "FAIL",
+          amount: Number(event.amount || intent.amount || 0),
+          currency: String(event.currency || (intent as any).currency || "INR"),
+          gatewayEventId: gatewayPaymentId,
+          dedupeKey: ledgerDedupeKey,
+          occurredAt: event.occurredAt,
+          raw: event.rawEvent,
+          session,
+        });
+      }
+
       if (String((freshIntent as any).status || "").toUpperCase() === "EXPIRED") {
+        if (event.type === "PAYMENT_CAPTURED") {
+          await appendLedgerEntry({
+            paymentIntentId: String(intent._id),
+            orderId: String(intent.orderId),
+            gateway: "RAZORPAY",
+            eventType: "CAPTURE",
+            amount: Number(event.amount || intent.amount || 0),
+            currency: String(event.currency || (intent as any).currency || "INR"),
+            gatewayEventId: gatewayPaymentId,
+            dedupeKey: ledgerDedupeKey,
+            occurredAt: event.occurredAt,
+            raw: event.rawEvent,
+            session,
+          });
+        }
         await WebhookEventInbox.updateOne(
           { dedupeKey },
           { $set: { status: "PROCESSED", processedAt: new Date() } },
@@ -264,7 +304,7 @@ export async function processRazorpayWebhook(args: {
               eventId: stableEventId(`payment:${String((freshIntent as any).orderId)}:failed`),
               userId,
               orderId: String((freshIntent as any).orderId),
-              paymentId: gatewayEventId,
+              paymentId: gatewayPaymentId,
               amount: Number(event.amount || intent.amount || 0),
             }),
             { session }
@@ -306,6 +346,31 @@ export async function processRazorpayWebhook(args: {
               intentId: String(freshIntent._id),
             });
           }
+        }
+
+        // The partial unique index permits only one CAPTURE ledger entry per
+        // PaymentIntent. Query it after writing the intent so concurrent events
+        // serialize on that same document; a later event with another gateway
+        // event ID is acknowledged without attempting an insert that would
+        // abort its Mongo transaction.
+        const existingCapture = await LedgerEntry.findOne({
+          paymentIntentId: freshIntent._id,
+          eventType: "CAPTURE",
+        }).session(session).select("_id").lean();
+        if (!existingCapture) {
+          await appendLedgerEntry({
+            paymentIntentId: String(intent._id),
+            orderId: String(intent.orderId),
+            gateway: "RAZORPAY",
+            eventType: "CAPTURE",
+            amount: Number(event.amount || intent.amount || 0),
+            currency: String(event.currency || (intent as any).currency || "INR"),
+            gatewayEventId: gatewayPaymentId,
+            dedupeKey: ledgerDedupeKey,
+            occurredAt: event.occurredAt,
+            raw: event.rawEvent,
+            session,
+          });
         }
 
         // Idempotency: if the order is already PAID (e.g. verified via client-side signature
@@ -454,7 +519,7 @@ export async function processRazorpayWebhook(args: {
           const out = await finalizeOrderOnCapturedPayment({
             orderId: String((freshIntent as any).orderId),
             razorpayOrderId: gatewayOrderId,
-            razorpayPaymentId: gatewayEventId,
+            razorpayPaymentId: gatewayPaymentId,
             capturedAt: event.occurredAt,
             confirmedBy: 'WEBHOOK',
             session,
@@ -478,7 +543,7 @@ export async function processRazorpayWebhook(args: {
                   eventId: stableEventId(`payment:${String((freshIntent as any).orderId)}:success`),
                   userId,
                   orderId: String((freshIntent as any).orderId),
-                  paymentId: gatewayEventId,
+                  paymentId: gatewayPaymentId,
                   amount: Number(event.amount || intent.amount || 0),
                 }),
                 { session }
@@ -497,7 +562,7 @@ export async function processRazorpayWebhook(args: {
             paymentMetricsService.trackPaymentSuccess({
               orderId: String((freshIntent as any).orderId),
               razorpayOrderId: gatewayOrderId,
-              razorpayPaymentId: gatewayEventId,
+              razorpayPaymentId: gatewayPaymentId,
               verificationTimeMs,
               verificationMethod: 'webhook',
             });
@@ -655,16 +720,17 @@ async function processRefundWebhook(
   event: any,
   args: { rawBody: Buffer; headers: Record<string, any>; io?: any }
 ): Promise<{ ok: true } | { ok: false; statusCode: number; message: string }> {
-  const gatewayRefundId = String(event.gatewayRefundId || event.gatewayEventId || "").trim();
+  const deliveryEventId = String(event.gatewayEventId || "").trim();
+  const gatewayRefundId = String(event.gatewayRefundId || "").trim();
   const refundRequestId = String(event.refundRequestId || "").trim();
-  const dedupeKey = `razorpay:refund.processed:${gatewayRefundId}`;
+  const dedupeKey = `razorpay:refund.processed:${deliveryEventId || gatewayRefundId}`;
 
   // Webhook inbox dedupe (safe on Razorpay retries).
   try {
     await WebhookEventInbox.create({
       gateway: "RAZORPAY",
       dedupeKey,
-      eventId: gatewayRefundId,
+      eventId: deliveryEventId || gatewayRefundId,
       status: "RECEIVED",
       rawHeaders: args.headers,
       rawBodyHash: crypto.createHash("sha256").update(args.rawBody).digest("hex"),

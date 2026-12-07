@@ -72,8 +72,6 @@ const DeliveryMoreTab: React.FC = () => {
             await storage.removeItem('accessToken');
             await storage.removeItem('refreshToken');
             
-            // 5. Minimal logging
-            console.log("🚪 LOGOUT COMPLETE", {userId: user?.id, time: Date.now()});
           },
         },
       ]

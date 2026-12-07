@@ -73,47 +73,42 @@ export const authenticateToken = async (
       return res.status(500).json({ message: "Server misconfigured" });
     }
 
-    const debug = process.env.NODE_ENV !== "production";
-    if (debug) logger.info('[Auth] authenticateToken - starting');
     const authHeader = req.headers.authorization;
     const token = authHeader && authHeader.split(" ")[1];
 
-    if (debug) logger.info('[Auth] authenticateToken - authHeader exists:', !!authHeader);
-    if (debug) logger.info('[Auth] authenticateToken - token exists:', !!token);
-
     if (!token) {
-      if (debug) logger.info('[Auth] authenticateToken - no token, returning 401');
       return res.status(401).json({ message: "Authentication required" });
     }
 
-    // Check if token is blacklisted
+    // A blacklist lookup failure must fail closed. Otherwise a revoked token
+    // would become valid whenever Redis is unavailable.
     try {
       const redisClient = require('../config/redis').default;
       const isBlacklisted = await redisClient.get(`blacklist:access:${token}`);
       if (isBlacklisted) {
-        if (debug) logger.info('[Auth] authenticateToken - token blacklisted, returning 401');
         return res.status(401).json({ message: "Token revoked - please login again", code: "TOKEN_REVOKED" });
       }
     } catch (redisError) {
-      // Redis not available, proceed with token verification
+      const error = redisError as { name?: unknown; code?: unknown };
+      logger.warn('[Auth] Revocation check unavailable', {
+        errorName: typeof error?.name === 'string' ? error.name : 'Error',
+        errorCode: typeof error?.code === 'string' ? error.code : undefined,
+      });
+      return res.status(503).json({
+        message: "Authentication service temporarily unavailable",
+        code: "AUTH_VERIFICATION_UNAVAILABLE",
+      });
     }
 
     const decoded = jwt.verify(token, jwtSecret) as any;
-
-    if (debug) logger.info('[Auth] authenticateToken - token decoded, userId:', decoded.userId);
 
     if (typeof decoded.userId !== "string" || !/^[a-fA-F0-9]{24}$/.test(decoded.userId)) {
       return res.status(401).json({ message: "Invalid userId in token", code: "INVALID_USERID" });
     }
     
     const user = await new IdentityRepository().findById(decoded.userId);
-    if (debug) logger.info('[Auth] authenticateToken - user found:', !!user);
-    if (debug && user) {
-      logger.info('[Auth] authenticateToken - user._id:', user._id);
-    }
 
     if (!user) {
-      if (debug) logger.info('[Auth] authenticateToken - user not found, returning 404');
       return res.status(404).json({ message: "User not found" });
     }
 
@@ -123,32 +118,34 @@ export const authenticateToken = async (
 
     // Check if user account is active
     if (user.status === 'suspended') {
-      if (debug) logger.info('[Auth] authenticateToken - user suspended, returning 403');
       return res.status(403).json({ message: "Account suspended" });
     }
 
     // Set both user object and userId for compatibility
     req.user = { ...user, id: user._id };
     (req as any).userId = user._id.toString();
-    if (debug) logger.info('[Auth] authenticateToken - req.user set, calling next()');
     
     next();
   } catch (error) {
-    if (process.env.NODE_ENV !== "production") {
-      logger.info('[Auth] authenticateToken - error:', error);
-    }
-
     if (error instanceof jwt.JsonWebTokenError) {
       if (error.name === "TokenExpiredError") {
         return res.status(401).json({ message: "Token expired", code: "TOKEN_EXPIRED" });
       }
 
       if (error.name === "JsonWebTokenError") {
-        return res.status(401).json({ message: error.message, code: "INVALID_TOKEN" });
+        return res.status(401).json({ message: "Invalid token", code: "INVALID_TOKEN" });
       }
     }
-    
-    return res.status(401).json({ message: "Invalid or expired token" });
+
+    const authError = error as { name?: unknown; code?: unknown };
+    logger.warn('[Auth] Identity verification unavailable', {
+      errorName: typeof authError?.name === 'string' ? authError.name : 'Error',
+      errorCode: typeof authError?.code === 'string' ? authError.code : undefined,
+    });
+    return res.status(503).json({
+      message: "Authentication service temporarily unavailable",
+      code: "AUTH_VERIFICATION_UNAVAILABLE",
+    });
   }
 };
 
@@ -209,7 +206,8 @@ export const requireDeliveryRole = (
     return res.status(401).json({ message: "Authentication required" });
   }
 
-  if (req.user.role !== "delivery") {
+  const userRole = String(req.user.role || "").trim().toLowerCase();
+  if (userRole !== "delivery") {
     return res
       .status(403)
       .json({ message: "Access denied. Delivery role required." });

@@ -21,6 +21,15 @@
 
 import request from "supertest";
 import * as fc from "fast-check";
+// This property suite has no PostgreSQL runtime. Controller identity reads
+// resolve only users registered through the shared Mongo test fixtures.
+jest.mock("../../src/postgres/identityRepository", () => ({
+  IdentityRepository: class {
+    async findById(id: string) {
+      return require("../helpers/mongoIdentityFixtureStore").getMongoIdentityFixture(id);
+    }
+  },
+}));
 import { createTestApp } from "../helpers/testApp";
 import { createTestUser, getAuthHeaders } from "../helpers/auth";
 import { User } from "../../src/models/User";
@@ -69,7 +78,9 @@ describe("Preservation: Non-Password Authentication and Other Endpoints", () => 
 
     it("should return HTTP 200 for successful OTP verification (signup mode)", async () => {
       // Generate a unique phone number for signup
-      const uniquePhone = `98765${Math.floor(Math.random() * 100000)}`;
+      // Keep the generated test identity in the valid ten digit Indian mobile
+      // range; an unpadded random suffix sometimes produced 6–9 digit phones.
+      const uniquePhone = `98765${String(Math.floor(Math.random() * 100000)).padStart(5, "0")}`;
 
       // Create a valid OTP record for signup
       const otpCode = "654321";
@@ -98,20 +109,17 @@ describe("Preservation: Non-Password Authentication and Other Endpoints", () => 
       expect(response.body.message).toContain("OTP verified successfully");
     });
 
-    it("should return HTTP 200 for email-based OTP verification", async () => {
-      // Create a test user with email
-      const testEmail = "email-otp-test@example.com";
+    it("should return HTTP 200 for phone-based OTP verification", async () => {
+      // The public OTP verification endpoint is phone-only.
       await createTestUser({
-        email: testEmail,
         phone: "9876543211",
         mobileVerified: true,
       });
 
-      // Create a valid OTP record for email
+      // Create a valid login OTP for the existing phone identity.
       const otpCode = "789012";
       await Otp.create({
-        phone: "EMAIL", // Placeholder for email-based OTP
-        email: testEmail,
+        phone: "9876543211",
         otp: otpCode,
         type: "login",
         expiresAt: new Date(Date.now() + 10 * 60 * 1000),
@@ -119,11 +127,11 @@ describe("Preservation: Non-Password Authentication and Other Endpoints", () => 
         attempts: 0,
       });
 
-      // Verify OTP with email (no mode parameter - unified flow)
+      // Verify OTP through the supported phone flow.
       const response = await request(app)
         .post("/api/auth/verify-otp")
         .send({
-          email: testEmail,
+          phone: "9876543211",
           otp: otpCode,
         });
 

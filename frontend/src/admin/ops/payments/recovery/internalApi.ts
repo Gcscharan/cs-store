@@ -38,9 +38,13 @@ export async function internalGetJson<T>(args: {
     signal: args.signal,
   });
 
-  if (res.status === 401 || res.status === 403) {
+  if (res.status === 401) {
     window.location.assign("/admin/login");
     throw new Error("UNAUTHORIZED");
+  }
+
+  if (res.status === 403) {
+    throw new Error("FORBIDDEN");
   }
 
   if (!res.ok) {
@@ -74,9 +78,13 @@ export async function internalGetBlob(args: {
     signal: args.signal,
   });
 
-  if (res.status === 401 || res.status === 403) {
+  if (res.status === 401) {
     window.location.assign("/admin/login");
     throw new Error("UNAUTHORIZED");
+  }
+
+  if (res.status === 403) {
+    throw new Error("FORBIDDEN");
   }
 
   if (!res.ok) {
@@ -115,9 +123,13 @@ export async function internalPostJson<T>(args: {
     signal: args.signal,
   });
 
-  if (res.status === 401 || res.status === 403) {
+  if (res.status === 401) {
     window.location.assign("/admin/login");
     throw new Error("UNAUTHORIZED");
+  }
+
+  if (res.status === 403) {
+    throw new Error("FORBIDDEN");
   }
 
   if (!res.ok) {

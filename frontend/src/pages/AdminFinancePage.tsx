@@ -55,6 +55,28 @@ interface GatewayPerformance {
   successRate: number;
 }
 
+function formatLocalDateInput(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function getUtcReportRange(from: string, toInclusive: string): { from: string; to: string } | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(toInclusive)) return null;
+  const fromDate = new Date(`${from}T00:00:00.000Z`);
+  const endDate = new Date(`${toInclusive}T00:00:00.000Z`);
+  if (
+    !Number.isFinite(fromDate.getTime()) ||
+    !Number.isFinite(endDate.getTime()) ||
+    fromDate.toISOString().slice(0, 10) !== from ||
+    endDate.toISOString().slice(0, 10) !== toInclusive ||
+    fromDate > endDate
+  ) return null;
+  endDate.setUTCDate(endDate.getUTCDate() + 1);
+  return { from: fromDate.toISOString(), to: endDate.toISOString() };
+}
+
 const AdminFinancePage: React.FC = () => {
   const navigate = useNavigate();
   const { isAuthenticated, tokens } = useSelector(
@@ -68,8 +90,8 @@ const AdminFinancePage: React.FC = () => {
     const from = new Date();
     from.setDate(from.getDate() - 30);
     return {
-      from: from.toISOString().split("T")[0],
-      to: to.toISOString().split("T")[0],
+      from: formatLocalDateInput(from),
+      to: formatLocalDateInput(to),
     };
   });
 
@@ -94,7 +116,8 @@ const AdminFinancePage: React.FC = () => {
     try {
       setIsLoading(true);
       setErrorState(null);
-      console.log("[AdminFinancePage] Fetching finance data...");
+      const reportRange = getUtcReportRange(dateRange.from, dateRange.to);
+      if (!reportRange) throw new Error("Choose a valid date range with the start on or before the end.");
 
       const headers = {
         "Content-Type": "application/json",
@@ -103,8 +126,8 @@ const AdminFinancePage: React.FC = () => {
 
       // Build query params
       const queryParams = new URLSearchParams({
-        from: dateRange.from,
-        to: dateRange.to,
+        from: reportRange.from,
+        to: reportRange.to,
         currency: "INR",
       });
 
@@ -116,12 +139,13 @@ const AdminFinancePage: React.FC = () => {
         fetch(toApiUrl(`/internal/finance/gateway-performance?${queryParams}`), { headers }),
       ]);
 
-      console.log("[AdminFinancePage] Response statuses:", {
-        totals: totalsRes.status,
-        revenue: revenueRes.status,
-        refund: refundRes.status,
-        gateway: gatewayRes.status,
-      });
+      if ([totalsRes, revenueRes, refundRes, gatewayRes].some((response) => response.status === 401)) {
+        navigate("/admin/login");
+        throw new Error("UNAUTHORIZED");
+      }
+      if ([totalsRes, revenueRes, refundRes, gatewayRes].some((response) => response.status === 403)) {
+        throw new Error("You do not have permission to view finance reports.");
+      }
 
       if (!totalsRes.ok || !revenueRes.ok || !refundRes.ok || !gatewayRes.ok) {
         throw new Error("Failed to fetch finance data");
@@ -132,21 +156,14 @@ const AdminFinancePage: React.FC = () => {
       const refundData = await refundRes.json();
       const gatewayData = await gatewayRes.json();
 
-      console.log("[AdminFinancePage] Data received:", {
-        totals: totalsData,
-        revenue: revenueData,
-        refund: refundData,
-        gateway: gatewayData,
-      });
-
       setTotals(totalsData.totals || null);
       setRevenueLedger(revenueData.rows || []);
       setRefundLedger(refundData.rows || []);
       setGatewayPerformance(gatewayData.rows || []);
     } catch (err) {
-      console.error("[AdminFinancePage] Error fetching finance data:", err);
-      setErrorState("Failed to load finance data. Please try again.");
-      error("Failed to load finance data");
+      const message = String((err as Error)?.message || "Failed to load finance data. Please try again.");
+      setErrorState(message);
+      error(message);
     } finally {
       setIsLoading(false);
     }
@@ -169,9 +186,11 @@ const AdminFinancePage: React.FC = () => {
     if (!tokens?.accessToken) return;
 
     try {
+      const reportRange = getUtcReportRange(dateRange.from, dateRange.to);
+      if (!reportRange) throw new Error("Choose a valid date range with the start on or before the end.");
       const queryParams = new URLSearchParams({
-        from: dateRange.from,
-        to: dateRange.to,
+        from: reportRange.from,
+        to: reportRange.to,
         currency: "INR",
       });
 
@@ -184,14 +203,18 @@ const AdminFinancePage: React.FC = () => {
         }
       );
 
+      if (response.status === 401) {
+        navigate("/admin/login");
+        throw new Error("UNAUTHORIZED");
+      }
+      if (response.status === 403) throw new Error("You do not have permission to export finance reports.");
       if (!response.ok) throw new Error("Failed to export CSV");
 
       const csv = await response.text();
       downloadCsv(csv, `revenue-ledger-${dateRange.from}-to-${dateRange.to}.csv`);
       success("Revenue ledger exported");
     } catch (err) {
-      console.error("[AdminFinancePage] CSV export error:", err);
-      error("Failed to export CSV");
+      error(String((err as Error)?.message || "Failed to export CSV"));
     }
   };
 
@@ -199,9 +222,11 @@ const AdminFinancePage: React.FC = () => {
     if (!tokens?.accessToken) return;
 
     try {
+      const reportRange = getUtcReportRange(dateRange.from, dateRange.to);
+      if (!reportRange) throw new Error("Choose a valid date range with the start on or before the end.");
       const queryParams = new URLSearchParams({
-        from: dateRange.from,
-        to: dateRange.to,
+        from: reportRange.from,
+        to: reportRange.to,
         currency: "INR",
       });
 
@@ -214,14 +239,18 @@ const AdminFinancePage: React.FC = () => {
         }
       );
 
+      if (response.status === 401) {
+        navigate("/admin/login");
+        throw new Error("UNAUTHORIZED");
+      }
+      if (response.status === 403) throw new Error("You do not have permission to export finance reports.");
       if (!response.ok) throw new Error("Failed to export CSV");
 
       const csv = await response.text();
       downloadCsv(csv, `refund-ledger-${dateRange.from}-to-${dateRange.to}.csv`);
       success("Refund ledger exported");
     } catch (err) {
-      console.error("[AdminFinancePage] CSV export error:", err);
-      error("Failed to export CSV");
+      error(String((err as Error)?.message || "Failed to export CSV"));
     }
   };
 
@@ -236,6 +265,12 @@ const AdminFinancePage: React.FC = () => {
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
   };
+
+  const reportRangeDays = (() => {
+    const range = getUtcReportRange(dateRange.from, dateRange.to);
+    if (!range) return null;
+    return Math.round((Date.parse(range.to) - Date.parse(range.from)) / (1000 * 60 * 60 * 24));
+  })();
 
   // Format currency
   const formatCurrency = (amount: number, currency: string = "INR") => {
@@ -372,7 +407,7 @@ const AdminFinancePage: React.FC = () => {
                 />
               </div>
               <div className="text-sm text-gray-500">
-                ({Math.ceil((new Date(dateRange.to).getTime() - new Date(dateRange.from).getTime()) / (1000 * 60 * 60 * 24))} days)
+                ({reportRangeDays === null ? "invalid range" : `${reportRangeDays} days`})
               </div>
             </div>
           </div>

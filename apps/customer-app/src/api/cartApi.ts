@@ -1,15 +1,31 @@
 import { baseApi } from './baseApi';
 import type { CartItem } from '../types';
 
+/** Cart payload returned by the backend for reads and mutations. */
+export interface CartSnapshot {
+  items: CartItem[];
+  totalAmount: number;
+  itemCount: number;
+}
+
+export interface CartResponse {
+  cart: CartSnapshot;
+}
+
+export interface CartMutationResponse {
+  message: string;
+  cart: CartSnapshot;
+}
+
 export const cartApi = baseApi.injectEndpoints({
   overrideExisting: true,
   endpoints: (builder) => ({
-    getCart: builder.query<{ items: CartItem[] }, void>({
+    getCart: builder.query<CartResponse, void>({
       query: () => ({ url: '/cart', method: 'GET' }),
       providesTags: ['Cart'],
       keepUnusedDataFor: 60,
     }),
-    addToCart: builder.mutation<{ success: boolean; items: CartItem[] }, { productId: string; quantity?: number }>({
+    addToCart: builder.mutation<CartMutationResponse, { productId: string; quantity?: number }>({
       query: (data) => ({
         url: '/cart',
         method: 'POST',
@@ -17,7 +33,7 @@ export const cartApi = baseApi.injectEndpoints({
       }),
       invalidatesTags: ['Cart'],
     }),
-    updateCartItem: builder.mutation<{ success: boolean; items: CartItem[] }, { productId: string; quantity: number }>({
+    updateCartItem: builder.mutation<CartMutationResponse, { productId: string; quantity: number }>({
       query: (data) => ({
         url: '/cart',
         method: 'PUT',
@@ -25,7 +41,7 @@ export const cartApi = baseApi.injectEndpoints({
       }),
       invalidatesTags: ['Cart'],
     }),
-    removeFromCart: builder.mutation<{ success: boolean; items: CartItem[] }, string>({
+    removeFromCart: builder.mutation<CartMutationResponse, string>({
       query: (productId) => ({
         url: `/cart/${productId}`,
         method: 'DELETE',

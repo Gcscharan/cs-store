@@ -2,7 +2,6 @@ import { useDispatch } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
 import { logout, resetAppState } from '../store/slices/authSlice';
 import { api } from '../store/api';
-import { auditLocalStorage, checkForContamination } from '../utils/storageDebug';
 import { toApiUrl } from '../config/runtime';
 
 /**
@@ -22,10 +21,6 @@ export const useLogout = () => {
     if (typeof window !== 'undefined') {
       localStorage.setItem('isLoggingOut', 'true');
     }
-    
-    // Step 0: Debug audit BEFORE cleanup
-    console.log('🔍 PRE-LOGOUT AUDIT:');
-    auditLocalStorage();
     
     // Step 0.5: CRITICAL - Call SECURE backend logout FIRST to revoke server-side tokens
     try {
@@ -61,19 +56,15 @@ export const useLogout = () => {
         });
         
         if (response.ok) {
-          const result = await response.json();
-          console.log('✅ SECURE LOGOUT: Backend session revoked successfully', {
-            tokensRevoked: result.tokensRevoked,
-            message: result.message
-          });
+          console.info('Backend logout completed', { status: response.status });
         } else if (response.status === 401) {
           console.warn('⚠️ SECURE LOGOUT: Token already invalid/expired, continuing cleanup');
         } else {
           console.warn('⚠️ SECURE LOGOUT: Backend logout failed, continuing with client cleanup');
         }
       }
-    } catch (error) {
-      console.warn('⚠️ SECURE LOGOUT: Backend error (continuing with client cleanup):', error);
+    } catch {
+      console.warn('Backend logout request failed; local cleanup will continue');
     }
     
     // Step 1: AGGRESSIVE localStorage cleanup - Remove ALL possible auth-related keys
@@ -141,17 +132,6 @@ export const useLogout = () => {
       console.log('🔥 DOUBLE-CHECK: Re-cleared localStorage keys');
     }, 100);
     
-    // Step 7: Final contamination check
-    setTimeout(() => {
-      console.log('🔍 POST-LOGOUT CONTAMINATION CHECK:');
-      const contaminated = checkForContamination();
-      if (contaminated) {
-        console.error('🚨 CRITICAL: Contamination still detected after logout!');
-      } else {
-        console.log('✅ Clean state confirmed');
-      }
-    }, 150);
-    
     // Step 8: GUARANTEED, IMMEDIATE redirect to break re-authentication loop
     console.log('🚪 LOGOUT: Executing GUARANTEED redirect to break auth loop...');
     
@@ -180,10 +160,6 @@ export const useCleanUserSwitch = () => {
 
   const cleanUserSwitch = () => {
     console.log('🔄 USER SWITCH: AGGRESSIVE cleaning for new user...');
-    
-    // Step 0: Audit current state
-    console.log('🔍 PRE-SWITCH AUDIT:');
-    auditLocalStorage();
     
     // Step 1: AGGRESSIVE localStorage cleanup BEFORE new user login
     console.log('🔥 PRE-LOGIN: Clearing all localStorage keys...');

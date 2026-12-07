@@ -1,68 +1,44 @@
-/**
- * Customer Order Timeline
- * 
- * Shared utility for building customer-facing order timelines.
- * Collapses internal backend states into customer-friendly milestones.
- * Used by both web and mobile apps.
- */
-
-// ============================================================================
-// Types
-// ============================================================================
-
-export type TimelineStepState = "completed" | "current" | "pending" | "failed";
-
-export interface BackendTimelineStep {
+export type BackendTimelineStep = {
   key?: string;
   label?: string;
   description?: string;
   timestamp?: string;
-  state?: TimelineStepState;
+  state?: "completed" | "current" | "pending" | "failed";
   eta?: {
     start: string;
     end: string;
     confidence?: "high" | "medium";
   };
-}
+};
 
-export interface CustomerTimelineStep {
+export type CustomerTimelineStepState = "completed" | "current" | "pending" | "failed";
+export type TimelineStepState = CustomerTimelineStepState;
+
+export type CustomerTimelineStep = {
   key: string;
   label: string;
   description?: string;
   timestamp?: string;
-  state: TimelineStepState;
+  state: CustomerTimelineStepState;
   eta?: {
     start: string;
     end: string;
     confidence?: "high" | "medium";
   };
-}
+};
 
-type CustomerMilestone = "ORDER_PLACED" | "ORDER_CONFIRMED" | "IN_TRANSIT" | "DELIVERED";
+export type CustomerMilestone = "ORDER_PLACED" | "ORDER_CONFIRMED" | "SHIPPED" | "OUT_FOR_DELIVERY" | "DELIVERED";
 
 type TerminalMilestone = "CANCELLED" | "FAILED";
 
-// ============================================================================
-// Milestone Definitions
-// ============================================================================
-
-/**
- * Customer-facing milestones (4 steps, simplified)
- */
 export const CUSTOMER_MILESTONES: Array<{ id: CustomerMilestone; key: string; label: string }> = [
   { id: "ORDER_PLACED", key: "CUSTOMER_ORDER_PLACED", label: "Order placed" },
-  { id: "ORDER_CONFIRMED", key: "CUSTOMER_ORDER_CONFIRMED", label: "Confirmed" },
-  { id: "IN_TRANSIT", key: "CUSTOMER_IN_TRANSIT", label: "In transit" },
+  { id: "ORDER_CONFIRMED", key: "CUSTOMER_ORDER_CONFIRMED", label: "Order confirmed" },
+  { id: "SHIPPED", key: "CUSTOMER_SHIPPED", label: "Shipped" },
+  { id: "OUT_FOR_DELIVERY", key: "CUSTOMER_OUT_FOR_DELIVERY", label: "Out for delivery" },
   { id: "DELIVERED", key: "CUSTOMER_DELIVERED", label: "Delivered" },
 ];
 
-// ============================================================================
-// Helper Functions
-// ============================================================================
-
-/**
- * Normalize a backend key to uppercase underscore format
- */
 function normalizeKey(raw: unknown): string {
   return String(raw || "")
     .trim()
@@ -71,29 +47,24 @@ function normalizeKey(raw: unknown): string {
     .toUpperCase();
 }
 
-/**
- * Map backend status key to customer milestone
- */
 function mapBackendKeyToCustomerMilestone(rawKey: unknown): CustomerMilestone | null {
   const k = normalizeKey(rawKey);
   if (!k) return null;
 
   if (k === "ORDER_PLACED") return "ORDER_PLACED";
-  if (k === "ORDER_CONFIRMED" || k === "PROCESSING") return "ORDER_CONFIRMED";
+  if (k === "ORDER_CONFIRMED") return "ORDER_CONFIRMED";
 
-  // Collapse internal warehouse/logistics states into "In Transit"
-  if (k === "ORDER_PACKED" || k === "ORDER_ASSIGNED" || k === "ORDER_PICKED_UP" || k === "ORDER_IN_TRANSIT" || k === "OUT_FOR_DELIVERY" || k === "SHIPPED") {
-    return "IN_TRANSIT";
+  // Collapse internal warehouse/logistics states into one customer step.
+  if (k === "ORDER_PACKED" || k === "ORDER_ASSIGNED" || k === "ORDER_PICKED_UP") {
+    return "SHIPPED";
   }
 
+  if (k === "ORDER_IN_TRANSIT") return "OUT_FOR_DELIVERY";
   if (k === "ORDER_DELIVERED") return "DELIVERED";
 
   return null;
 }
 
-/**
- * Map backend key to terminal milestone
- */
 function mapBackendKeyToTerminalMilestone(rawKey: unknown): TerminalMilestone | null {
   const k = normalizeKey(rawKey);
   if (k === "ORDER_CANCELLED") return "CANCELLED";
@@ -102,9 +73,6 @@ function mapBackendKeyToTerminalMilestone(rawKey: unknown): TerminalMilestone | 
   return null;
 }
 
-/**
- * Return the earlier of two ISO timestamps
- */
 function earliestIso(a?: string, b?: string): string | undefined {
   if (!a) return b;
   if (!b) return a;
@@ -115,35 +83,11 @@ function earliestIso(a?: string, b?: string): string | undefined {
   return da.getTime() <= db.getTime() ? a : b;
 }
 
-// ============================================================================
-// Timeline Builder
-// ============================================================================
-
-/**
- * Build a customer-facing timeline from backend timeline steps
- * 
- * @param rawBackendSteps - Raw timeline steps from backend API
- * @returns Customer-friendly timeline with 5 milestones
- * 
- * @example
- * ```ts
- * const backendSteps = [
- *   { key: "ORDER_PLACED", state: "completed", timestamp: "2024-01-01T10:00:00Z" },
- *   { key: "ORDER_CONFIRMED", state: "completed", timestamp: "2024-01-01T10:05:00Z" },
- *   { key: "ORDER_PACKED", state: "current", timestamp: "2024-01-01T11:00:00Z" },
- * ];
- * 
- * const customerTimeline = buildCustomerOrderTimeline(backendSteps);
- * // Returns 5 steps with ORDER_PLACED and ORDER_CONFIRMED completed,
- * // SHIPPED as current, and OUT_FOR_DELIVERY and DELIVERED as pending
- * ```
- */
 export function buildCustomerOrderTimeline(rawBackendSteps: unknown): CustomerTimelineStep[] {
   const backendSteps: BackendTimelineStep[] = Array.isArray(rawBackendSteps)
     ? (rawBackendSteps as BackendTimelineStep[])
     : [];
 
-  // Check for terminal state (cancelled/failed)
   const terminalBackendStep = backendSteps.find((s) => {
     const terminal = mapBackendKeyToTerminalMilestone(s?.key);
     return Boolean(terminal) || s?.state === "failed";
@@ -153,7 +97,7 @@ export function buildCustomerOrderTimeline(rawBackendSteps: unknown): CustomerTi
     ? mapBackendKeyToTerminalMilestone(terminalBackendStep?.key) || "FAILED"
     : null;
 
-  // Terminal state: show completed milestones + terminal step
+  // Terminal state: show completed milestones that occurred + a single terminal step.
   if (terminalBackendStep && terminalMilestone) {
     const occurred: Partial<Record<CustomerMilestone, CustomerTimelineStep>> = {};
 
@@ -189,14 +133,11 @@ export function buildCustomerOrderTimeline(rawBackendSteps: unknown): CustomerTi
     return steps;
   }
 
-  // Non-terminal flow: find current step
+  // Non-terminal flow: always show the five customer milestones with a single current.
   const currentBackendStep = backendSteps.find((s) => s?.state === "current");
   const currentMilestone = mapBackendKeyToCustomerMilestone(currentBackendStep?.key) || "ORDER_PLACED";
-  
-  const etaForInTransit =
-    currentMilestone === "IN_TRANSIT" &&
-    currentBackendStep?.eta?.start &&
-    currentBackendStep?.eta?.end
+  const etaForOutForDelivery =
+    currentMilestone === "OUT_FOR_DELIVERY" && currentBackendStep?.eta?.start && currentBackendStep?.eta?.end
       ? {
           start: currentBackendStep.eta.start,
           end: currentBackendStep.eta.end,
@@ -204,8 +145,8 @@ export function buildCustomerOrderTimeline(rawBackendSteps: unknown): CustomerTi
         }
       : undefined;
 
-  // Collect timestamps
   const timestampsByMilestone: Partial<Record<CustomerMilestone, string>> = {};
+
   for (const s of backendSteps) {
     if (!s?.timestamp) continue;
     const m = mapBackendKeyToCustomerMilestone(s?.key);
@@ -216,20 +157,19 @@ export function buildCustomerOrderTimeline(rawBackendSteps: unknown): CustomerTi
   const currentIndex = CUSTOMER_MILESTONES.findIndex((m) => m.id === currentMilestone);
   const safeCurrentIndex = currentIndex >= 0 ? currentIndex : 0;
 
-  // Delivered: all steps completed
+  // For delivered orders, show all steps as completed (Amazon-style), no active current step.
   if (currentMilestone === "DELIVERED") {
     return CUSTOMER_MILESTONES.map((m) => ({
       key: m.key,
       label: m.label,
       timestamp: timestampsByMilestone[m.id],
-      state: "completed" as const,
+      state: "completed",
       eta: undefined,
     }));
   }
 
-  // Normal flow: show progress
   return CUSTOMER_MILESTONES.map((m, idx) => {
-    const state: TimelineStepState =
+    const state: CustomerTimelineStepState =
       idx < safeCurrentIndex ? "completed" : idx === safeCurrentIndex ? "current" : "pending";
 
     return {
@@ -237,39 +177,25 @@ export function buildCustomerOrderTimeline(rawBackendSteps: unknown): CustomerTi
       label: m.label,
       timestamp: state === "pending" ? undefined : timestampsByMilestone[m.id],
       state,
-      eta: m.id === "IN_TRANSIT" && state === "current" ? etaForInTransit : undefined,
+      eta: m.id === "OUT_FOR_DELIVERY" && state === "current" ? etaForOutForDelivery : undefined,
     };
   });
 }
 
-/**
- * Get the current milestone from a timeline
- * @param timeline - Customer timeline steps
- * @returns Current milestone or null if terminal
- */
+/** Get the active customer milestone, or null when the order has no active step. */
 export function getCurrentMilestone(timeline: CustomerTimelineStep[]): CustomerMilestone | null {
-  const current = timeline.find((s) => s.state === "current");
-  if (!current) return null;
-  return CUSTOMER_MILESTONES.find((m) => m.key === current.key)?.id || null;
+  const current = timeline.find((step) => step.state === "current");
+  return current ? CUSTOMER_MILESTONES.find((milestone) => milestone.key === current.key)?.id ?? null : null;
 }
 
-/**
- * Check if timeline is in terminal state
- * @param timeline - Customer timeline steps
- * @returns True if cancelled or failed
- */
+/** Check whether the timeline contains a terminal failed/cancelled step. */
 export function isTerminalState(timeline: CustomerTimelineStep[]): boolean {
-  return timeline.some((s) => s.state === "failed");
+  return timeline.some((step) => step.state === "failed");
 }
 
-/**
- * Get ETA from timeline if available
- * @param timeline - Customer timeline steps
- * @returns ETA object or undefined
- */
+/** Return ETA from the out-for-delivery milestone when it is available. */
 export function getTimelineEta(
   timeline: CustomerTimelineStep[]
 ): { start: string; end: string; confidence?: "high" | "medium" } | undefined {
-  const inTransit = timeline.find((s) => s.key === "CUSTOMER_IN_TRANSIT");
-  return inTransit?.eta;
+  return timeline.find((step) => step.key === "CUSTOMER_OUT_FOR_DELIVERY")?.eta;
 }

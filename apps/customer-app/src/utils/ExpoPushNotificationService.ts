@@ -4,6 +4,9 @@ import { Platform } from 'react-native';
 import { profileApi } from '../api/profileApi';
 import { store } from '../store';
 import { navigateFromNotification } from './notificationDeepLink';
+import { storage } from './storage';
+
+const PUSH_CONSENT_KEY = 'notification.pushConsent';
 
 /**
  * Foreground notification handling.
@@ -68,16 +71,15 @@ export class ExpoPushNotificationService {
       try {
         const tokenData = await Notifications.getExpoPushTokenAsync();
         token = tokenData.data;
-        console.log('✅ [Push] Expo Push Token (FCM Verified):', token);
-
         if (token) {
-          await this.saveTokenToBackend(token);
+          const saved = await this.saveTokenToBackend(token);
+          if (!saved) return;
         }
       } catch (error: any) {
         console.warn(
           '⚠️ [Push] Push notifications disabled: Missing FCM configuration (google-services.json). ' +
           'Complete the setup guide at: https://docs.expo.dev/push-notifications/fcm-credentials/',
-          __DEV__ ? '' : error?.message
+          __DEV__ ? error?.name : undefined
         );
       }
     } else {
@@ -87,14 +89,13 @@ export class ExpoPushNotificationService {
     return token;
   }
 
-  static async saveTokenToBackend(token: string) {
+  static async saveTokenToBackend(token: string): Promise<boolean> {
     try {
       const state = store.getState() as any;
       const isAuthenticated = state.auth?.status === 'ACTIVE';
 
       if (!isAuthenticated) {
-        console.log('Skipping push token save: User not authenticated');
-        return;
+        return false;
       }
 
       await store.dispatch(
@@ -103,9 +104,26 @@ export class ExpoPushNotificationService {
           platform: Platform.OS,
         })
       ).unwrap();
-      console.log('Push token saved to backend successfully');
+      return true;
     } catch (error) {
-      console.error('Failed to save push token to backend:', error);
+      console.warn('Failed to save push token to backend', {
+        errorType: error instanceof Error ? error.name : 'UnknownError',
+      });
+      return false;
+    }
+  }
+
+  static async setPushConsent(enabled: boolean): Promise<void> {
+    if (enabled) await storage.setItem(PUSH_CONSENT_KEY, 'true');
+    else await storage.removeItem(PUSH_CONSENT_KEY);
+  }
+
+  private static async updateRotatedToken(token: string): Promise<void> {
+    try {
+      if (await storage.getItem(PUSH_CONSENT_KEY) !== 'true') return;
+      await this.saveTokenToBackend(token);
+    } catch {
+      // Token rotation is best-effort. Preference changes remain user-driven.
     }
   }
 
@@ -116,13 +134,19 @@ export class ExpoPushNotificationService {
   static async removeTokenFromBackend() {
     try {
       const token = (await Notifications.getExpoPushTokenAsync().catch(() => null))?.data;
+      // Never omit the token here: the API interprets an empty token as "remove
+      // every device for this user", while logout must remove only this device.
+      if (!token) return;
       await store.dispatch(
-        profileApi.endpoints.removePushToken.initiate({ pushToken: token || undefined })
+        profileApi.endpoints.removePushToken.initiate({ pushToken: token })
       ).unwrap();
-      console.log('Push token removed from backend');
     } catch (error) {
       // Non-fatal — logout proceeds regardless.
-      console.warn('Failed to remove push token from backend:', error);
+      console.warn('Failed to remove push token from backend', {
+        errorType: error instanceof Error ? error.name : 'UnknownError',
+      });
+    } finally {
+      await this.setPushConsent(false).catch(() => undefined);
     }
   }
 
@@ -137,12 +161,11 @@ export class ExpoPushNotificationService {
       const response = await Notifications.getLastNotificationResponseAsync();
       if (response) {
         const data = response.notification.request.content.data as any;
-        console.log('[Push] Cold-start from notification tap:', data);
         // Small delay to ensure navigation tree is mounted.
         setTimeout(() => navigateFromNotification(data), 300);
       }
-    } catch (error) {
-      console.warn('[Push] Failed to handle terminated-state notification:', error);
+    } catch {
+      console.warn('[Push] Failed to handle terminated-state notification');
     }
   }
 
@@ -160,14 +183,12 @@ export class ExpoPushNotificationService {
     // Terminated taps are handled by handleTerminatedStateNotification().
     const responseListener = Notifications.addNotificationResponseReceivedListener(response => {
       const data = response.notification.request.content.data as any;
-      console.log('[Push] Notification tapped:', data);
       navigateFromNotification(data);
     });
 
     // Background token rotation (APNS/FCM).
     const tokenListener = Notifications.addPushTokenListener(token => {
-      console.log('Push token rotated, updating backend...');
-      this.saveTokenToBackend(token.data);
+      void this.updateRotatedToken(token.data);
     });
 
     return () => {

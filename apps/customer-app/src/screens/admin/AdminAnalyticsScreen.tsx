@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
@@ -13,28 +13,13 @@ import AdminHeader from '../../components/admin/AdminHeader';
 import StatCard from '../../components/admin/StatCard';
 import StatusBadge from '../../components/admin/StatusBadge';
 import { useGetAnalyticsQuery } from '../../api/adminApi';
-
-// FIX 5: Strict types — no more "any" in frontend
-type MonthlyRevenue = { month: string; revenue: number; orders: number };
-type TopProduct     = { name: string; totalQuantity: number; totalRevenue: number };
-type RecentOrder    = { id: string; customerName: string; totalAmount: number; orderStatus: string; createdAt: string };
-
-type AnalyticsResponse = {
-  totalRevenue:    number;
-  totalOrders:     number;
-  totalUsers:      number;
-  avgOrderValue:   number;
-  deliveredOrders: number;
-  monthlyRevenue:  MonthlyRevenue[];
-  topProducts:     TopProduct[];
-  recentOrders:    RecentOrder[];
-};
+import { formatAnalyticsPeriod, normalizeAdminAnalyticsResponse } from '../../utils/adminAnalytics';
 
 const AdminAnalyticsScreen: React.FC = () => {
   const navigation = useNavigation<any>();
-  const { data, isFetching, error, refetch } = useGetAnalyticsQuery(undefined);
+  const [period, setPeriod] = useState<'day' | 'week' | 'month' | 'last30'>('month');
+  const { currentData, isFetching, error, refetch } = useGetAnalyticsQuery({ period });
 
-  // FIX 5: Typed destructure — backend is the brain, frontend only renders
   const {
     totalRevenue    = 0,
     totalOrders     = 0,
@@ -43,11 +28,14 @@ const AdminAnalyticsScreen: React.FC = () => {
     monthlyRevenue  = [],
     topProducts     = [],
     recentOrders    = [],
-  } = (data as AnalyticsResponse | undefined) ?? {};
+    startDate,
+    endDate,
+    period: responsePeriod,
+  } = normalizeAdminAnalyticsResponse(currentData);
 
   const maxMonthly = Math.max(1, ...monthlyRevenue.map((m) => m.revenue));
 
-  if (isFetching && !data) {
+  if (isFetching && !currentData) {
     return (
       <View style={styles.safe}>
         <AdminHeader title="Sales Analytics" onBack={() => navigation.goBack()} />
@@ -79,15 +67,34 @@ const AdminAnalyticsScreen: React.FC = () => {
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
 
-        {/* FIX 6: Time context label */}
         <View style={styles.periodBadge}>
-          <Text style={styles.periodText}>📅 All Time · Revenue from Delivered Orders</Text>
+          <Text style={styles.periodText}>Revenue from paid orders · {formatAnalyticsPeriod(responsePeriod, startDate, endDate)}</Text>
+        </View>
+
+        <View style={styles.periodOptions} accessibilityRole="tablist">
+          {([
+            ['day', 'Today'],
+            ['week', '7 days'],
+            ['month', 'This month'],
+            ['last30', '30 days'],
+          ] as const).map(([value, label]) => (
+            <TouchableOpacity
+              key={value}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: period === value }}
+              style={[styles.periodOption, period === value && styles.periodOptionSelected]}
+              onPress={() => setPeriod(value)}
+              disabled={isFetching}
+            >
+              <Text style={[styles.periodOptionText, period === value && styles.periodOptionTextSelected]}>{label}</Text>
+            </TouchableOpacity>
+          ))}
         </View>
 
         {/* ── Summary Cards ── */}
         <View style={styles.gridRow}>
           <StatCard
-            title="Total Revenue"
+            title="Paid Order Revenue"
             value={`₹${totalRevenue.toLocaleString('en-IN')}`}
             iconName="cash-outline"
           />
@@ -100,7 +107,7 @@ const AdminAnalyticsScreen: React.FC = () => {
         </View>
         <View style={[styles.gridRow, { marginBottom: 16 }]}>
           <StatCard
-            title="Total Users"
+            title="User Accounts"
             value={totalUsers}
             iconName="people-outline"
           />
@@ -118,7 +125,7 @@ const AdminAnalyticsScreen: React.FC = () => {
           {monthlyRevenue.length === 0 ? (
             <Text style={styles.muted}>No revenue data available</Text>
           ) : (
-            monthlyRevenue.map((m: MonthlyRevenue) => {
+            monthlyRevenue.map((m) => {
               const pct = (m.revenue / maxMonthly) * 100;
               return (
                 <View key={m.month} style={styles.monthRow}>
@@ -141,7 +148,7 @@ const AdminAnalyticsScreen: React.FC = () => {
           {topProducts.length === 0 ? (
             <Text style={styles.muted}>No product data available</Text>
           ) : (
-            topProducts.map((p: TopProduct, idx: number) => (
+            topProducts.map((p, idx) => (
               <View key={`${p.name}-${idx}`} style={styles.topProductRow}>
                 <Text style={styles.rank}>#{idx + 1}</Text>
                 <View style={{ flex: 1 }}>
@@ -161,14 +168,14 @@ const AdminAnalyticsScreen: React.FC = () => {
           {recentOrders.length === 0 ? (
             <Text style={styles.muted}>No recent orders</Text>
           ) : (
-            recentOrders.map((o: RecentOrder) => (
+            recentOrders.map((o) => (
               <View key={o.id} style={styles.recentRow}>
                 <View style={{ flex: 1, marginRight: 10 }}>
                   <Text style={styles.recentCustomer} numberOfLines={1}>
                     {o.customerName}
                   </Text>
                   <Text style={styles.muted}>
-                    ₹{o.totalAmount.toLocaleString('en-IN')}
+                    ₹{o.totalAmount.toLocaleString('en-IN')} · {o.createdAt.slice(0, 10)}
                   </Text>
                 </View>
                 <StatusBadge status={String(o.orderStatus || '').toUpperCase()} />
@@ -197,6 +204,11 @@ const styles = StyleSheet.create({
     borderColor: '#e0e7ff',
   },
   periodText: { fontSize: 12, fontWeight: '700', color: '#6366f1' },
+  periodOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 16 },
+  periodOption: { borderWidth: 1, borderColor: Colors.border, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8, backgroundColor: Colors.white },
+  periodOptionSelected: { backgroundColor: Colors.primary, borderColor: Colors.primary },
+  periodOptionText: { color: Colors.textSecondary, fontSize: 12, fontWeight: '800' },
+  periodOptionTextSelected: { color: Colors.white },
   gridRow:         { flexDirection: 'row', marginBottom: 12 },
   gap:             { width: 12 },
   card: {

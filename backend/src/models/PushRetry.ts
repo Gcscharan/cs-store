@@ -20,7 +20,9 @@ export interface IPushRetry extends Document {
   attempts: number;
   nextAttemptAt: Date;
   lastError?: string;
-  status: "pending" | "succeeded" | "dead_letter";
+  status: "pending" | "processing" | "succeeded" | "dead_letter";
+  claimedAt?: Date;
+  claimToken?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -63,10 +65,12 @@ const PushRetrySchema = new Schema<IPushRetry>(
     },
     status: {
       type: String,
-      enum: ["pending", "succeeded", "dead_letter"],
+      enum: ["pending", "processing", "succeeded", "dead_letter"],
       default: "pending",
       required: true,
     },
+    claimedAt: { type: Date },
+    claimToken: { type: String },
   },
   {
     timestamps: true,
@@ -84,11 +88,6 @@ PushRetrySchema.index({ userId: 1 });
 
 // TTL: auto-expire retry records 7 days after last update (keeps collection lean).
 // Pending retries complete within ~2h; succeeded/dead_letter rows are cleaned up after a week.
-PushRetrySchema.index({ updatedAt: 1 }, { expireAfterSeconds: 7 * 24 * 60 * 60 });
-
-// TTL: auto-expire retry records 7 days after last update.
-// Keeps the collection lean once retries reach a terminal state (succeeded/dead_letter).
-// 7 days comfortably exceeds the max retry window (~1h 51m) so in-flight retries are never reaped.
 PushRetrySchema.index({ updatedAt: 1 }, { expireAfterSeconds: 7 * 24 * 60 * 60 });
 
 const PushRetry = mongoose.model<IPushRetry>("PushRetry", PushRetrySchema);

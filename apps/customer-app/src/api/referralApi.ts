@@ -3,13 +3,7 @@ import { baseApi } from './baseApi';
 export interface ReferralCode {
   code: string;
   link?: string;
-}
-
-export interface ReferralStats {
-  totalReferrals: number;
-  totalEarned: number;
-  pending: number;
-  completed: number;
+  rewardsStatus: 'active' | 'not_configured';
 }
 
 export const referralApi = baseApi.injectEndpoints({
@@ -21,17 +15,9 @@ export const referralApi = baseApi.injectEndpoints({
         method: 'GET',
       }),
     }),
-
-    getReferralStats: builder.query<ReferralStats, void>({
-      query: () => ({
-        url: '/user/referral/stats',
-        method: 'GET',
-      }),
-    }),
   }),
 });
 
 export const {
   useGetReferralCodeQuery,
-  useGetReferralStatsQuery,
 } = referralApi;

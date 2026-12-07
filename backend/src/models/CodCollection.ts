@@ -26,7 +26,6 @@ const CodCollectionSchema = new Schema<ICodCollection>(
       type: Schema.Types.ObjectId,
       ref: "Order",
       required: true,
-      index: true,
     },
     mode: {
       type: String,

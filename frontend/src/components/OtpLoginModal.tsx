@@ -190,18 +190,29 @@ const OtpLoginModal: React.FC<OtpLoginModalProps> = ({
         return;
       }
 
+      const user = data?.user ?? data?.data?.user;
+      if (!user || typeof user !== "object") {
+        setError("Sign-in succeeded, but the server did not return a user profile. Please try again.");
+        return;
+      }
+      const accessToken = data.accessToken ?? data.tokens?.accessToken;
+      if (!accessToken) {
+        setError("Sign-in response was incomplete. Please try again.");
+        return;
+      }
+
       // Dispatch auth data to Redux store
-      dispatch(setUser(data.user));
+      dispatch(setUser(user));
       dispatch(setTokens({
-        accessToken: data.accessToken,
-        refreshToken: data.refreshToken,
+        accessToken,
+        refreshToken: data.refreshToken ?? data.tokens?.refreshToken,
       }));
 
       // Close modal and redirect based on user role
       handleClose();
 
       // Redirect only after successful verification + state update
-      if (data.user.isAdmin) {
+      if (user.isAdmin) {
         window.location.href = "/admin";
       } else {
         if (window.location.pathname !== redirectTo) {

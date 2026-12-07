@@ -86,7 +86,11 @@ describe("Admin Order API Compatibility Verification - Task 3.3", () => {
         .set(adminHeaders)
         .send({ deliveryBoyId: "507f1f77bcf86cd799439011" }); // Fake ID
 
-      expect(assignResponse.status).not.toBe(404); // Endpoint exists
+      // The fake, valid ObjectId deliberately has no DeliveryBoy record. A 404
+      // here is the controller's domain response, not a missing route (the
+      // method compatibility test below independently verifies the PATCH route).
+      expect(assignResponse.status).toBe(404);
+      expect(assignResponse.body).toHaveProperty("error", "Delivery boy not found");
       expect(assignResponse.status).not.toBe(401); // Authentication works
       expect(assignResponse.headers['content-type']).toMatch(/application\/json/);
 
@@ -150,7 +154,9 @@ describe("Admin Order API Compatibility Verification - Task 3.3", () => {
         const orderObj = response.body.order;
         expect(orderObj).toHaveProperty("_id");
         expect(orderObj).toHaveProperty("orderStatus");
-        expect(orderObj).toHaveProperty("customer");
+        // The Order model/API exposes the relation as userId. Admin list
+        // endpoints separately project customerName/customerPhone.
+        expect(orderObj).toHaveProperty("userId");
         expect(orderObj).toHaveProperty("items");
         
         console.log("✅ Success response includes complete order object");

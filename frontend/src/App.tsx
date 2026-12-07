@@ -106,6 +106,7 @@ const ProductDetailPage = lazy(() =>
   )
 );
 const CartPage = lazy(() => import(/* webpackChunkName: "page-cart" */ "./pages/CartPage"));
+const WishlistPage = lazy(() => import(/* webpackChunkName: "page-wishlist" */ "./pages/WishlistPage"));
 const CheckoutPage = lazy(() =>
   import(/* webpackChunkName: "page-checkout" */ "./pages/CheckoutPage")
 );
@@ -139,6 +140,9 @@ const AdminDashboard = lazy(() =>
 );
 const AdminProductsPage = lazy(() =>
   import(/* webpackChunkName: "page-admin" */ "./pages/AdminProductsPage")
+);
+const AdminInventoryPage = lazy(() =>
+  import(/* webpackChunkName: "page-admin" */ "./pages/AdminInventoryPage")
 );
 const ProductCreatePage = lazy(() =>
   import(
@@ -196,6 +200,9 @@ const AdminProfilePage = lazy(() =>
 );
 const AdminSettingsPage = lazy(() =>
   import(/* webpackChunkName: "page-admin" */ "./pages/AdminSettingsPage")
+);
+const AdminMonitoringPage = lazy(() =>
+  import(/* webpackChunkName: "page-admin" */ "./pages/AdminMonitoringPage")
 );
 const PaymentLogs = lazy(() =>
   import(/* webpackChunkName: "page-admin" */ "./components/PaymentLogs")
@@ -446,6 +453,14 @@ function AuthRouter() {
         }
       />
       <Route
+        path="/wishlist"
+        element={
+          <AuthGate requireAuth requiredRole="customer">
+            <Layout><WishlistPage /></Layout>
+          </AuthGate>
+        }
+      />
+      <Route
         path="/checkout"
         element={
           <AuthGate requireAuth requiredRole="customer">
@@ -576,6 +591,14 @@ function AuthRouter() {
         }
       />
       <Route
+        path="/admin/inventory"
+        element={
+          <AuthGate requireAuth requiredRole="admin">
+            <AdminInventoryPage />
+          </AuthGate>
+        }
+      />
+      <Route
         path="/admin/products/new"
         element={
           <AuthGate requireAuth requiredRole="admin">
@@ -668,6 +691,14 @@ function AuthRouter() {
         element={
           <AuthGate requireAuth requiredRole="admin">
             <AdminNotificationAnalyticsPage />
+          </AuthGate>
+        }
+      />
+      <Route
+        path="/admin/monitoring"
+        element={
+          <AuthGate requireAuth requiredRole="admin">
+            <AdminMonitoringPage />
           </AuthGate>
         }
       />

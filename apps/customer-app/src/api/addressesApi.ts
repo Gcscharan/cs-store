@@ -17,21 +17,44 @@ export interface GetAddressesResponse {
   defaultAddressId: string | null;
 }
 
+export interface DeliveryQuote {
+  finalFee: number;
+  isFreeDelivery: boolean;
+  distanceKm: number;
+  distanceMeters: number;
+  distanceSource: 'google';
+  durationMinutes: number;
+  subtotalBeforeTax: number;
+  gstAmount: number;
+  discount: number;
+  qualifyingSubtotal: number;
+  freeDeliveryThreshold: number;
+  grandTotal: number;
+  requiresAddress: false;
+}
+
 export const addressesApi = baseApi.injectEndpoints({
   overrideExisting: true,
   endpoints: (builder) => ({
     getAddresses: builder.query<GetAddressesResponse, void>({
       query: () => ({ url: '/user/addresses', method: 'GET' }),
       transformResponse: (response: any) => {
-        console.log('[getAddresses] Raw response:', JSON.stringify(response)?.slice(0, 500));
-        const result = {
+        return {
           addresses: response?.addresses || [],
           defaultAddressId: response?.defaultAddressId || null,
         };
-        console.log('[getAddresses] Transformed:', result.addresses?.length, 'addresses, defaultId:', result.defaultAddressId);
-        return result;
       },
       providesTags: ['Addresses'],
+    }),
+
+    getDeliveryQuote: builder.query<DeliveryQuote, { addressId: string; couponCode?: string }>({
+      query: (body) => ({
+        url: '/delivery-fee/quote',
+        method: 'POST',
+        data: body,
+      }),
+      transformResponse: (response: any) => response?.data,
+      providesTags: ['Addresses', 'Cart', 'Products'],
     }),
 
     addAddress: builder.mutation<Address, Address>({
@@ -42,14 +65,12 @@ export const addressesApi = baseApi.injectEndpoints({
       }),
       invalidatesTags: ['Addresses'],
       onQueryStarted: async (args, { queryFulfilled, dispatch }) => {
-        console.log('[addAddress] Mutation started, args:', args);
         try {
-          const result = await queryFulfilled;
-          console.log('[addAddress] Mutation success:', result?.data?._id);
+          await queryFulfilled;
           // Force immediate refetch of addresses
           dispatch(baseApi.util.invalidateTags(['Addresses']));
-        } catch (err) {
-          console.log('[addAddress] Mutation error:', err);
+        } catch {
+          // RTK Query exposes the mutation error to the screen; avoid logging address payloads.
         }
       },
     }),
@@ -90,6 +111,7 @@ export const addressesApi = baseApi.injectEndpoints({
 
 export const {
   useGetAddressesQuery,
+  useGetDeliveryQuoteQuery,
   useAddAddressMutation,
   useUpdateAddressMutation,
   useDeleteAddressMutation,

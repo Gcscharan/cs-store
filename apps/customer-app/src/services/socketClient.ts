@@ -29,8 +29,6 @@ const API_URL = BASE_URL;
 // Socket connects to the server root, not /api
 const SOCKET_URL = API_URL.replace('/api', '');
 
-console.log("🔥 FINAL SOCKET URL:", SOCKET_URL);
-
 // ── Reconnection config (exponential backoff: 1s → 2s → 4s → 8s → 16s, max 30s) ──
 const RECONNECT_DELAY_MIN = 1000;
 const RECONNECT_DELAY_MAX = 30000;
@@ -275,20 +273,22 @@ class SocketClient {
   /**
    * Disconnect and cleanup.
    */
-  disconnect() {
+  disconnect(preserveLocationSubscriptions = false) {
     if (this.socket) {
       this.socket.removeAllListeners();
       this.socket.disconnect();
       this.socket = null;
     }
-    this.locationListeners.clear();
+    if (!preserveLocationSubscriptions) {
+      this.locationListeners.clear();
+    }
   }
 
   /**
    * Reconnect with fresh token (call after token refresh).
    */
   async reconnectWithNewToken() {
-    this.disconnect();
+    this.disconnect(true);
     await this.connect();
   }
 
@@ -311,8 +311,11 @@ class SocketClient {
     }
     this.locationListeners.get(orderId)!.add(listener);
 
-    // Tell server we want updates for this order
-    this.socket?.emit('subscribe_delivery_tracking', { orderId });
+    // Do not queue a potentially stale subscription while disconnected. The
+    // connect handler below replays only the still-active listener set.
+    if (this.socket?.connected) {
+      this.socket.emit('subscribe_delivery_tracking', { orderId });
+    }
 
     return () => {
       const listeners = this.locationListeners.get(orderId);
@@ -320,7 +323,9 @@ class SocketClient {
         listeners.delete(listener);
         if (listeners.size === 0) {
           this.locationListeners.delete(orderId);
-          this.socket?.emit('unsubscribe_delivery_tracking', { orderId });
+          if (this.socket?.connected) {
+            this.socket.emit('unsubscribe_delivery_tracking', { orderId });
+          }
         }
       }
     };
@@ -453,6 +458,11 @@ class SocketClient {
       logEvent('socket_connected', { id: this.socket?.id });
       // On reconnect, request sync for missed notifications
       this.requestSync();
+      // Restore active order tracking rooms after transient reconnects and
+      // token refresh. Unsubscribe removes the order from this map first.
+      for (const orderId of this.locationListeners.keys()) {
+        this.socket?.emit('subscribe_delivery_tracking', { orderId });
+      }
     });
 
     this.socket.on('disconnect', (reason) => {

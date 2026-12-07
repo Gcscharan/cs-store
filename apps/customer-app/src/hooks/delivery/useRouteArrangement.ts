@@ -252,7 +252,6 @@ export const useRouteArrangement = (activeOrders: Order[]) => {
     try {
       // 1. Get driver location (abstracted — real GPS in prod, simulated in dev)
       const { lat: driverLat, lng: driverLng } = await getDriverLocation();
-      console.log('[ROUTE_ARRANGEMENT] Driver location:', { driverLat, driverLng });
 
       // 2. Filter eligible orders — picked up + valid coords only
       const eligible = activeOrders.filter(order => {

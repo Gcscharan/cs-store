@@ -25,6 +25,7 @@ import { ANOMALY_SEVERITY, applyFix } from "./fixEngine";
 import { razorpayLimiter, dbWriteLimiter } from "./concurrencyLimiter";
 import { appendLedgerEntry } from "../ledgerService";
 import { logger } from "../../../../utils/logger";
+import { assertAllowedTransition } from "../paymentIntentStateMachine";
 import type { RunCounts } from "./reconciliationReportService";
 import type { AlertChannel } from "./reconciliationAlertService";
 
@@ -494,8 +495,9 @@ async function runForwardScan(args: ForwardScanArgs): Promise<ForwardScanResult>
             fixAction = "AUTO_FIXED";
             fixCallback = async () => {
               if (paymentIntent) {
+                assertAllowedTransition(paymentIntent.status, "CAPTURED");
                 await PaymentIntent.updateOne(
-                  { _id: paymentIntent._id, version: paymentIntent.version || 0 },
+                  { _id: paymentIntent._id, version: paymentIntent.version || 0, status: paymentIntent.status },
                   {
                     $set: { status: "CAPTURED", paymentState: "CAPTURED" },
                     $inc: { version: 1 },

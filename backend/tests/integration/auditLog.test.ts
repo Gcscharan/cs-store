@@ -53,7 +53,7 @@ describe("Audit logging hardening", () => {
 
     const count = await AuditLog.countDocuments({
       actorId: String(admin._id),
-      action: "POST /internal/refunds",
+      action: "POST /api/internal/refunds",
       entityType: "PaymentIntent",
       entityId: String(pi._id),
     });

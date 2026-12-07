@@ -1,4 +1,21 @@
 import request from 'supertest';
+
+// These tests exercise order and payment polling logic without contacting Google.
+// The production quote path remains strict Google-only and fail-closed.
+jest.mock('../../src/utils/distanceCalculator', () => {
+  const actual = jest.requireActual('../../src/utils/distanceCalculator');
+  return {
+    ...actual,
+    getGoogleRouteDistance: jest.fn(async () => ({
+      distanceMeters: 1500,
+      distanceKm: 1.5,
+      durationSeconds: 300,
+      durationMinutes: 5,
+      source: 'google',
+    })),
+  };
+});
+
 import { createTestApp } from '../helpers/testApp';
 import { setupTestDB, teardownTestDB, createTestUser, createTestOrder, createTestProduct } from '../helpers/db';
 import { mockRazorpayWebhook, mockPaymentIntent } from '../helpers/mocks';
@@ -166,12 +183,14 @@ describe('Payment System - Backend Polling', () => {
       });
 
       // Act - Simulate UPI callback
-      await request(app)
+      const callback = await request(app)
         .post(`/api/orders/${order._id}/payment-callback`)
         .send({
           status: 'SUCCESS',
           transactionId: 'upi_test123',
         });
+      expect(callback.status).toBe(410);
+      expect(callback.body.error).toBe('LEGACY_PAYMENT_PATH_DISABLED');
 
       // Act - Client polls
       const response = await request(app)
@@ -180,7 +199,7 @@ describe('Payment System - Backend Polling', () => {
 
       // Assert
       expect(response.status).toBe(200);
-      expect(response.body.paymentStatus).toBe('PAID');
+      expect(response.body.paymentStatus).toBe('PENDING');
     });
 
     test('App state change triggers status check', async () => {
@@ -260,12 +279,14 @@ describe('Payment System - Backend Polling', () => {
       expect(response1.body.paymentStatus).toBe('PENDING');
 
       // Act - Callback arrives
-      await request(app)
+      const callback = await request(app)
         .post(`/api/orders/${order._id}/payment-callback`)
         .send({
           status: 'SUCCESS',
           transactionId: 'upi_test789',
         });
+      expect(callback.status).toBe(410);
+      expect(callback.body.error).toBe('LEGACY_PAYMENT_PATH_DISABLED');
 
       // Act - Client polls again
       const response2 = await request(app)
@@ -273,7 +294,7 @@ describe('Payment System - Backend Polling', () => {
         .set('Authorization', `Bearer ${authToken}`);
 
       // Assert - Now confirmed
-      expect(response2.body.paymentStatus).toBe('PAID');
+      expect(response2.body.paymentStatus).toBe('PENDING');
     });
   });
 

@@ -1,15 +1,14 @@
 import React, { useState } from 'react'; 
 import { 
   View, Text, ScrollView, StyleSheet, 
-  TouchableOpacity, ActivityIndicator, Alert, Modal, TextInput, 
+  TouchableOpacity, ActivityIndicator, Alert, Modal,
 } from 'react-native'; 
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ScreenHeader } from '../../components/ScreenHeader';
 import { Ionicons, Feather } from '@expo/vector-icons';
 import { Colors } from '../../constants/colors';
 import { 
-  useGetOrderByIdQuery, useCancelOrderMutation, 
-  useRequestRefundMutation, 
+  useGetOrderByIdQuery, useCancelOrderMutation,
 } from '../../api/ordersApi'; 
  
 function normalizeStatus(status: string): string {
@@ -52,17 +51,14 @@ function formatDate(dateStr?: string) {
  
 export default function OrderDetailScreen({ route, navigation }: any) { 
   const { orderId } = route.params || {}; 
-  const { data, isLoading, refetch } = useGetOrderByIdQuery(orderId, {
+  const { data, isLoading, isFetching, isError, refetch } = useGetOrderByIdQuery(orderId, {
     refetchOnMountOrArgChange: true,
     pollingInterval: 10000, 
   }); 
   const [cancelOrder, { isLoading: cancelling }] = useCancelOrderMutation(); 
-  const [requestRefund, { isLoading: refunding }] = useRequestRefundMutation(); 
  
   const [showCancelModal, setShowCancelModal] = useState(false); 
-  const [showRefundModal, setShowRefundModal] = useState(false); 
   const [cancelReason, setCancelReason] = useState(''); 
-  const [refundReason, setRefundReason] = useState(''); 
  
   const order = (data as any)?.order || data; 
  
@@ -84,45 +80,39 @@ export default function OrderDetailScreen({ route, navigation }: any) {
         <ScreenHeader title="Order Details" showBackButton />
         <View style={styles.center}>
           <Feather name="package" size={48} color={Colors.textLight} />
-          <Text style={styles.errorText}>Order not found</Text>
-          <TouchableOpacity style={styles.goBackBtn} onPress={() => navigation.goBack()}>
-            <Text style={styles.goBackTxt}>Go Back</Text>
-          </TouchableOpacity>
+          <Text style={styles.errorText}>{isError ? 'Unable to load this order' : 'Order not found'}</Text>
+          {isError ? (
+            <TouchableOpacity style={styles.goBackBtn} onPress={refetch}>
+              <Text style={styles.goBackTxt}>Try again</Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity style={styles.goBackBtn} onPress={() => navigation.goBack()}>
+              <Text style={styles.goBackTxt}>Go Back</Text>
+            </TouchableOpacity>
+          )}
         </View> 
       </View>
     );
   }
  
-  const normalizedStatus = normalizeStatus(order?.status);
+  const normalizedStatus = normalizeStatus(order?.orderStatus || order?.status);
   const currentStepIdx = STATUS_STEPS.findIndex(s => s.key === normalizedStatus);
 
-  const canCancel = ['CREATED', 'PENDING', 'CONFIRMED'].includes(order?.status); 
-  const canRefund = order?.status === 'DELIVERED' && order?.paymentStatus === 'PAID'; 
+  // Keep the customer affordance aligned with orderStateService's policy.
+  // Legacy pending values normalize to CREATED above.
+  const canCancel = normalizedStatus === 'CREATED';
   const isFailedOrCancelled = ['CANCELLED', 'CANCELED', 'FAILED'].includes(normalizedStatus);
 
   const handleCancel = async () => { 
     if (!cancelReason) { Alert.alert('Please select a reason'); return; } 
     try { 
       await cancelOrder({ orderId, reason: cancelReason }).unwrap(); 
-      setShowCancelModal(false); 
+      setShowCancelModal(false);
+      setCancelReason('');
       Alert.alert('✅ Order Cancelled', 'Your order has been cancelled successfully.'); 
       refetch(); 
     } catch (e: any) { 
       Alert.alert('Error', e?.data?.message || 'Cannot cancel order'); 
-    } 
-  }; 
- 
-  const handleRefund = async () => { 
-    if (!refundReason.trim()) { 
-      Alert.alert('Please provide a reason'); return; 
-    } 
-    try { 
-      await requestRefund({ orderId, reason: refundReason }).unwrap(); 
-      setShowRefundModal(false); 
-      Alert.alert('✅ Refund Requested', 'Your refund request has been submitted. We will process it within 3-5 business days.'); 
-      refetch(); 
-    } catch (e: any) { 
-      Alert.alert('Error', e?.data?.message || 'Cannot request refund'); 
     } 
   }; 
  
@@ -134,6 +124,11 @@ export default function OrderDetailScreen({ route, navigation }: any) {
       />
  
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}> 
+        {isError && !isFetching ? (
+          <TouchableOpacity style={styles.goBackBtn} onPress={refetch}>
+            <Text style={styles.goBackTxt}>Couldn’t refresh order. Tap to retry.</Text>
+          </TouchableOpacity>
+        ) : null}
         
         {/* Timeline Tracking Card */}
         <View style={styles.card}>
@@ -263,22 +258,15 @@ export default function OrderDetailScreen({ route, navigation }: any) {
         {/* Support Section */}
         <View style={styles.supportCard}>
           <Text style={styles.supportHeader}>Need help with your order?</Text>
-          {(canCancel || canRefund) ? ( 
+          {canCancel ? (
             <View style={styles.actionRow}> 
-              {canCancel && ( 
-                <TouchableOpacity style={styles.outlineBtn} onPress={() => setShowCancelModal(true)}> 
-                  <Text style={styles.outlineBtnTxt}>Cancel Order</Text> 
-                </TouchableOpacity> 
-              )} 
-              {canRefund && ( 
-                <TouchableOpacity style={styles.outlineBtn} onPress={() => setShowRefundModal(true)}> 
-                  <Text style={styles.outlineBtnTxt}>Request Refund</Text> 
-                </TouchableOpacity> 
-              )} 
+              <TouchableOpacity style={styles.outlineBtn} onPress={() => setShowCancelModal(true)}>
+                <Text style={styles.outlineBtnTxt}>Cancel Order</Text>
+              </TouchableOpacity>
             </View> 
           ) : null} 
           
-          <TouchableOpacity style={styles.supportRow}>
+          <TouchableOpacity style={styles.supportRow} onPress={() => navigation.navigate('Help', { orderId: String(order._id) })}>
             <Feather name="mail" size={18} color={Colors.textSecondary} />
             <Text style={styles.supportTxt}>Contact Support</Text>
             <Ionicons name="chevron-forward" size={16} color={Colors.textMuted} style={styles.supportRight} />
@@ -311,10 +299,10 @@ export default function OrderDetailScreen({ route, navigation }: any) {
             </View>
 
             <View style={styles.modalBtns}> 
-              <TouchableOpacity style={styles.modalCancelBtn} onPress={() => setShowCancelModal(false)}> 
+              <TouchableOpacity style={styles.modalCancelBtn} onPress={() => { setShowCancelModal(false); setCancelReason(''); }} disabled={cancelling}>
                 <Text style={styles.modalCancelTxt}>Dismiss</Text> 
               </TouchableOpacity> 
-              <TouchableOpacity style={[styles.modalConfirmBtn, cancelling && styles.disabledBtn]} onPress={handleCancel} disabled={cancelling}> 
+              <TouchableOpacity style={[styles.modalConfirmBtn, cancelling && styles.disabledBtn]} onPress={handleCancel} disabled={cancelling || !cancelReason}>
                 <Text style={styles.modalConfirmTxt}>{cancelling ? 'Cancelling...' : 'Confirm Cancel'}</Text> 
               </TouchableOpacity> 
             </View> 
@@ -322,32 +310,6 @@ export default function OrderDetailScreen({ route, navigation }: any) {
         </View> 
       </Modal> 
  
-      {/* Refund Modal */} 
-      <Modal visible={showRefundModal} animationType="fade" transparent> 
-        <View style={styles.modalOverlay}> 
-          <View style={styles.modalSheetBottom}> 
-            <Text style={styles.modalTitle}>Request Refund</Text> 
-            <Text style={styles.modalSub}>Usually processed within 3-5 business days.</Text> 
-            <TextInput 
-              style={styles.refundInput} 
-              placeholder="Describe your issue..." 
-              multiline 
-              numberOfLines={4} 
-              value={refundReason} 
-              onChangeText={setRefundReason} 
-              placeholderTextColor={Colors.textMuted}
-            /> 
-            <View style={styles.modalBtns}> 
-              <TouchableOpacity style={styles.modalCancelBtn} onPress={() => setShowRefundModal(false)}> 
-                <Text style={styles.modalCancelTxt}>Cancel</Text> 
-              </TouchableOpacity> 
-              <TouchableOpacity style={[styles.modalConfirmBtn, refunding && styles.disabledBtn]} onPress={handleRefund} disabled={refunding}> 
-                <Text style={styles.modalConfirmTxt}>{refunding ? 'Submitting...' : 'Submit Request'}</Text> 
-              </TouchableOpacity> 
-            </View> 
-          </View> 
-        </View> 
-      </Modal> 
     </View> 
   ); 
 } 
@@ -440,7 +402,6 @@ const styles = StyleSheet.create({
   // Modals
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' }, 
   modalSheet: { backgroundColor: Colors.white, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 24, paddingBottom: 40 }, 
-  modalSheetBottom: { backgroundColor: Colors.white, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 24, paddingBottom: 60 },
   modalTitle: { fontSize: 20, fontWeight: '800', color: Colors.textPrimary, marginBottom: 8 }, 
   modalSub: { fontSize: 14, color: Colors.textSecondary, marginBottom: 24, lineHeight: 20 }, 
   
@@ -453,7 +414,6 @@ const styles = StyleSheet.create({
   reasonTxt: { fontSize: 15, color: Colors.textPrimary, fontWeight: '500', marginLeft: 12 }, 
   reasonTxtActive: { fontWeight: '700', color: Colors.primary },
 
-  refundInput: { borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 12, padding: 16, fontSize: 15, minHeight: 120, textAlignVertical: 'top', marginBottom: 24, backgroundColor: '#F9FAFB', color: Colors.textPrimary }, 
   
   modalBtns: { flexDirection: 'row' }, 
   modalCancelBtn: { flex: 1, paddingVertical: 16, borderRadius: 12, backgroundColor: '#F3F4F6', alignItems: 'center', marginRight: 6 }, 

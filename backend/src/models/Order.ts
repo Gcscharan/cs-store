@@ -181,6 +181,8 @@ export interface IOrder extends Document {
     | "CANCELLED"
     | "CREATED";
   deliveryStatus?: "unassigned" | "assigned" | "picked_up" | "in_transit" | "arrived" | "delivered" | "cancelled";
+  /** Monotonic sequence used to reject stale delivery socket updates. */
+  socketVersion?: number;
   deliveryBoyId?: mongoose.Types.ObjectId;
   deliveryPartnerId?: mongoose.Types.ObjectId;
   assignmentHistory: IAssignmentHistory[];
@@ -204,6 +206,9 @@ export interface IOrder extends Document {
   deliveryOtpGeneratedAt?: Date;
   deliveryOtpExpiresAt?: Date;
   deliveryOtpIssuedTo?: mongoose.Types.ObjectId;
+  /** Persistent delivery OTP brute-force lockout state. */
+  deliveryOtpFailedAttempts?: number;
+  deliveryOtpLockedUntil?: Date;
   failureReasonCode?: string;
   failureNotes?: string;
   returnReason?: string;
@@ -508,6 +513,7 @@ const OrderSchema = new Schema<IOrder>(
       enum: ["unassigned", "assigned", "picked_up", "in_transit", "arrived", "delivered", "cancelled"],
       default: "unassigned",
     },
+    socketVersion: { type: Number, default: 0, min: 0 },
     deliveryBoyId: {
       type: Schema.Types.ObjectId,
       ref: "DeliveryBoy",
@@ -547,6 +553,8 @@ const OrderSchema = new Schema<IOrder>(
       type: Date,
     },
     deliveryOtpIssuedTo: { type: Schema.Types.ObjectId, ref: "DeliveryBoy" },
+    deliveryOtpFailedAttempts: { type: Number, min: 0, default: 0 },
+    deliveryOtpLockedUntil: { type: Date },
     failureReasonCode: {
       type: String,
       trim: true,

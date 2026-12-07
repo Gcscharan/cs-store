@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from '@testing-library/react-native';
+import { renderHook, waitFor, act } from '@testing-library/react-native';
 import { useConnectivityCheck } from '../useConnectivityCheck';
 import { BASE_URL } from '../../api/baseApi';
 
@@ -143,9 +143,8 @@ describe('useConnectivityCheck', () => {
 
     const { result } = renderHook(() => useConnectivityCheck());
 
-    await waitFor(() => {
-      expect(result.current.isChecking).toBe(false);
-    });
+    await act(async () => {});
+    expect(result.current.isChecking).toBe(false);
 
     expect(result.current.isConnected).toBe(false);
     expect(result.current.error).toBeTruthy();
@@ -158,11 +157,9 @@ describe('useConnectivityCheck', () => {
     });
 
     // Fast-forward time to trigger background retry (45 seconds)
-    jest.advanceTimersByTime(45000);
+    await act(async () => { jest.advanceTimersByTime(45000); });
 
-    await waitFor(() => {
-      expect(result.current.isConnected).toBe(true);
-    });
+    expect(result.current.isConnected).toBe(true);
 
     expect(result.current.error).toBeNull();
     expect(result.current.retryCount).toBe(0);
@@ -180,9 +177,8 @@ describe('useConnectivityCheck', () => {
 
     const { result } = renderHook(() => useConnectivityCheck());
 
-    await waitFor(() => {
-      expect(result.current.isChecking).toBe(false);
-    });
+    await act(async () => {});
+    expect(result.current.isChecking).toBe(false);
 
     expect(result.current.isConnected).toBe(false);
 
@@ -193,20 +189,18 @@ describe('useConnectivityCheck', () => {
     });
 
     // Fast-forward time to trigger background retry
-    jest.advanceTimersByTime(45000);
+    await act(async () => { jest.advanceTimersByTime(45000); });
 
-    await waitFor(() => {
-      expect(result.current.isConnected).toBe(true);
-    });
+    expect(result.current.isConnected).toBe(true);
 
     // Clear mock to verify no more calls
     (global.fetch as jest.Mock).mockClear();
 
     // Fast-forward time again - should NOT trigger another retry
-    jest.advanceTimersByTime(45000);
+    await act(async () => { jest.advanceTimersByTime(45000); });
 
     // Wait a bit to ensure no fetch was called
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await act(async () => { jest.advanceTimersByTime(100); });
 
     expect(global.fetch).not.toHaveBeenCalled();
 

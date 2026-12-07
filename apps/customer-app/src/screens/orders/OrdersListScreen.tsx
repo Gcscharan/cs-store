@@ -7,6 +7,7 @@ import {
   FlatList,
   TouchableOpacity,
   RefreshControl,
+  ActivityIndicator,
   Platform,
   Pressable,
   Image,
@@ -141,10 +142,46 @@ const OrderCard = React.memo(({ item, onPress }: { item: any; onPress: (id: stri
 
 const OrdersScreen: React.FC = () => {
   const navigation = useNavigation<OrdersNavigationProp>();
-  const { data, isFetching, refetch } = useGetOrdersQuery(undefined, {
+  const PAGE_SIZE = 20;
+  const [page, setPage] = React.useState(1);
+  const [loadedOrders, setLoadedOrders] = React.useState<Order[]>([]);
+  const isLoadingMore = React.useRef(false);
+  const { currentData, data, isFetching, isLoading, isError, refetch } = useGetOrdersQuery({ page, limit: PAGE_SIZE }, {
     refetchOnMountOrArgChange: true,
   });
-  const orders: Order[] = (data as any)?.orders || [];
+  const pageResult = currentData || (data?.page === page ? data : undefined);
+  const pageOrders: Order[] = pageResult?.orders || [];
+  const orders: Order[] = page === 1 ? pageOrders : loadedOrders;
+
+  React.useEffect(() => {
+    if (!currentData) return;
+    const incoming = currentData.orders || [];
+    setLoadedOrders((previous) => {
+      if (currentData.page === 1) return incoming;
+      const seen = new Set(previous.map((order) => String(order._id || order.orderId)));
+      return [...previous, ...incoming.filter((order) => !seen.has(String(order._id || order.orderId)))];
+    });
+  }, [currentData]);
+
+  const retry = React.useCallback(() => {
+    refetch();
+  }, [refetch]);
+
+  const refreshOrders = React.useCallback(() => {
+    if (page > 1) setPage(1);
+    else refetch();
+  }, [page, refetch]);
+
+  const loadMore = React.useCallback(() => {
+    if (!isLoadingMore.current && !isFetching && !isError && pageResult?.hasMore) {
+      isLoadingMore.current = true;
+      setPage((current) => current + 1);
+    }
+  }, [isError, isFetching, pageResult?.hasMore]);
+
+  React.useEffect(() => {
+    if (!isFetching) isLoadingMore.current = false;
+  }, [isFetching]);
   
   const [searchQuery, setSearchQuery] = React.useState('');
   const [debouncedQuery, setDebouncedQuery] = React.useState('');
@@ -217,7 +254,7 @@ const OrdersScreen: React.FC = () => {
     return () => anim.stop();
   }, [pulse]);
 
-  const dataToRender: Array<any> = isFetching && filteredOrders.length === 0
+  const dataToRender: Array<any> = (isLoading || (page === 1 && isFetching && !pageResult)) && filteredOrders.length === 0
     ? Array.from({ length: 4 }).map((_, idx) => ({ __skeleton: true, key: `s-${idx}` }))
     : filteredOrders;
 
@@ -295,7 +332,16 @@ const OrdersScreen: React.FC = () => {
       <FlatList
         data={dataToRender}
           keyExtractor={(item: any, i: number) => (item?.__skeleton ? String(item.key) : String(item._id || item.orderId || i))}
-          refreshControl={<RefreshControl refreshing={isFetching} onRefresh={refetch} tintColor={Colors.primary} />}
+          refreshControl={<RefreshControl refreshing={isFetching} onRefresh={refreshOrders} tintColor={Colors.primary} />}
+          onEndReached={loadMore}
+          onEndReachedThreshold={0.45}
+          ListFooterComponent={isFetching && page > 1 ? <ActivityIndicator style={{ padding: 16 }} color={Colors.primary} /> : (
+            isError && page > 1 ? (
+              <TouchableOpacity style={styles.shopBtn} onPress={refetch} activeOpacity={0.9}>
+                <Text style={styles.shopBtnText}>Couldn’t load more orders. Retry</Text>
+              </TouchableOpacity>
+            ) : null
+          )}
           contentContainerStyle={styles.listContent}
           initialNumToRender={8}
           maxToRenderPerBatch={6}
@@ -304,7 +350,16 @@ const OrdersScreen: React.FC = () => {
           keyboardShouldPersistTaps="handled"
           ListEmptyComponent={
             <View style={styles.emptyWrap}>
-              <View style={styles.emptyIconCircle}>
+              {isError ? (
+                <>
+                  <View style={styles.emptyIconCircle}><Feather name="wifi-off" size={34} color={Colors.primary} /></View>
+                  <Text style={styles.emptyTitle}>Couldn’t load your orders</Text>
+                  <Text style={styles.emptySubtitle}>Check your connection and try again.</Text>
+                  <TouchableOpacity style={styles.shopBtn} onPress={retry} activeOpacity={0.9}>
+                    <Text style={styles.shopBtnText}>Try again</Text>
+                  </TouchableOpacity>
+                </>
+              ) : <><View style={styles.emptyIconCircle}>
                 <Feather name="package" size={40} color={Colors.primary} />
               </View>
               <Text style={styles.emptyTitle}>
@@ -324,6 +379,7 @@ const OrdersScreen: React.FC = () => {
                   <Text style={styles.shopBtnText}>Browse Products</Text>
                 </TouchableOpacity>
               )}
+              </>}
             </View>
           }
           renderItem={renderItem}

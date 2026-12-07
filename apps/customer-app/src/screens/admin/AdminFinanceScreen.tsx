@@ -8,10 +8,10 @@ import {
   TextInput,
   ActivityIndicator,
   Alert,
+  Share,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { Colors } from '../../constants/colors';
-import { BASE_URL } from '../../api/baseApi';
 import AdminHeader from '../../components/admin/AdminHeader';
 import {
   useGetFinanceDataQuery,
@@ -20,7 +20,7 @@ import {
   useGetFinanceRevenueLedgerQuery,
   useGetFinanceHealthQuery,
 } from '../../api/adminApi';
-import { Linking } from 'react-native';
+import { useLazyGetFinanceCsvQuery } from '../../api/financeApi';
 
 type Tab = 'overview' | 'revenue' | 'refunds' | 'health';
 
@@ -30,8 +30,6 @@ const daysAgoIso = (days: number) => {
   d.setDate(d.getDate() - days);
   return d.toISOString().split('T')[0];
 };
-
-const API_URL = BASE_URL;
 
 const formatCurrency = (amount: number, currency: string = 'INR') => {
   try {
@@ -62,6 +60,7 @@ const AdminFinanceScreen: React.FC = () => {
   const refundQ = useGetFinanceRefundLedgerQuery(queryArgs);
   const gatewayQ = useGetFinanceGatewayPerformanceQuery(queryArgs);
   const healthQ = useGetFinanceHealthQuery(undefined);
+  const [getFinanceCsv] = useLazyGetFinanceCsvQuery();
 
   const totals = (totalsQ.data as any)?.totals;
   const revenueRows: any[] = (revenueQ.data as any)?.rows || [];
@@ -72,15 +71,27 @@ const AdminFinanceScreen: React.FC = () => {
   const isLoading = totalsQ.isFetching || revenueQ.isFetching || refundQ.isFetching || gatewayQ.isFetching || healthQ.isFetching;
   const hasError = totalsQ.error || revenueQ.error || refundQ.error || gatewayQ.error;
 
-  const handleExport = (type: 'revenue' | 'refund' | 'net' | 'gateway') => {
-    let endpoint = '';
-    if (type === 'revenue') endpoint = '/internal/finance/revenue-ledger.csv';
-    else if (type === 'refund') endpoint = '/internal/finance/refund-ledger.csv';
-    else if (type === 'net') endpoint = '/internal/finance/net-revenue.csv';
-    else if (type === 'gateway') endpoint = '/internal/finance/gateway-performance.csv';
+  const handleExport = async (type: 'revenue' | 'refund' | 'net' | 'gateway') => {
+    try {
+      const csv = await getFinanceCsv({ report: type, from, to, currency: 'INR' }).unwrap();
+      if (typeof csv !== 'string') {
+        throw new Error('The finance export response was not CSV text.');
+      }
 
-    const url = `${API_URL}${endpoint}?from=${from}&to=${to}&currency=INR`;
-    Linking.openURL(url).catch(() => Alert.alert('Error', 'Could not open export URL'));
+      const reportName = {
+        revenue: 'Revenue ledger',
+        refund: 'Refund ledger',
+        net: 'Net revenue',
+        gateway: 'Gateway performance',
+      }[type];
+
+      await Share.share({
+        title: `${reportName} CSV`,
+        message: csv,
+      });
+    } catch {
+      Alert.alert('Export failed', 'Could not load or share the finance CSV. Please try again.');
+    }
   };
 
   const codOnline = useMemo(() => {

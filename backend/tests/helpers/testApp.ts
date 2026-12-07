@@ -16,12 +16,17 @@
 
 import { createApp } from "../../src/createApp";
 
-const testApp = createApp({
-  enableQueues: false,
-  enableRedis: false,
-  enableExternalAPIs: false,
-  enableSentry: false,
-  enableAuth: true,
-});
+/** Build an isolated Express app for suites that own their own setup/teardown. */
+export function createTestApp() {
+  return createApp({
+    enableQueues: false,
+    enableRedis: false,
+    enableExternalAPIs: false,
+    enableSentry: false,
+    enableAuth: true,
+  });
+}
 
+// Retain the shared instance for older tests that import the default export.
+const testApp = createTestApp();
 export default testApp;

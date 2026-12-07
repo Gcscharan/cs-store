@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Star, ArrowLeft } from "lucide-react";
@@ -9,14 +9,15 @@ import { addToCart, setCart } from "../store/slices/cartSlice";
 import { useToast } from "../components/AccessibleToast";
 import { useCartFeedback } from "../contexts/CartFeedbackContext";
 import OptimizedImage from "../components/OptimizedImage";
+import { getAvailableProductQuantity } from "../utils/productAvailability";
 
 const SearchResultsPage: React.FC = () => {
   const params = useParams();
   const location = useLocation();
   const navigate = useNavigate();
   const dispatch = useDispatch();
-  const [sortBy, setSortBy] = useState("relevance");
-  const [sortOrder, setSortOrder] = useState("desc");
+  const [sortBy, setSortBy] = useState<"relevance" | "price" | "newest" | "sales" | "rating">("relevance");
+  const [sortOrder, setSortOrder] = useState<"asc" | "desc">("desc");
   const [page, setPage] = useState(1);
   const auth = useSelector((state: RootState) => state.auth);
   const cart = useSelector((state: RootState) => state.cart);
@@ -31,13 +32,27 @@ const SearchResultsPage: React.FC = () => {
   const qFromSearch = searchParams.get("q") || "";
   const q = (params.q as string) || qFromSearch;
 
+  useEffect(() => setPage(1), [q]);
+
   // Use backend search
-  const { data, isLoading, error } = useSearchProductsQuery({
+  const { currentData, isLoading, isFetching, error, refetch } = useSearchProductsQuery({
     q,
     page,
-    limit: 12
-  }) as { data: { products: any[]; total: number } | undefined; isLoading: boolean; error?: any };
+    limit: 12,
+    sortBy,
+    sortOrder,
+  }) as {
+    currentData: { products: any[]; total: number } | undefined;
+    isLoading: boolean;
+    isFetching: boolean;
+    error?: any;
+    refetch: () => void;
+  };
 
+  // RTK Query's `data` may retain results for the previous q/page while a new
+  // argument is fetching. Use currentData so results and counts belong to the
+  // active search request.
+  const data = currentData;
   const products = data?.products || [];
   const total = data?.total || 0;
   const totalPages = data ? Math.ceil(total / 12) : 0;
@@ -52,7 +67,7 @@ const SearchResultsPage: React.FC = () => {
     const productId = product._id || product.id;
 
     // Block add to cart when out of stock
-    if ((product.stock || 0) <= 0) {
+    if (getAvailableProductQuantity(product) <= 0) {
       showError("Out of Stock", "This item is currently out of stock.");
       return;
     }
@@ -136,12 +151,12 @@ const SearchResultsPage: React.FC = () => {
     }
   };
 
-  const handleSortChange = (newSortBy: string) => {
+  const handleSortChange = (newSortBy: typeof sortBy) => {
     setSortBy(newSortBy);
     setPage(1); // Reset to first page when sorting changes
   };
 
-  const handleSortOrderChange = (newSortOrder: string) => {
+  const handleSortOrderChange = (newSortOrder: typeof sortOrder) => {
     setSortOrder(newSortOrder);
     setPage(1); // Reset to first page when sort order changes
   };
@@ -151,7 +166,7 @@ const SearchResultsPage: React.FC = () => {
     window.scrollTo(0, 0);
   };
 
-  if (isLoading) {
+  if (isLoading || (isFetching && !data)) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
         <div className="text-center">
@@ -168,7 +183,7 @@ const SearchResultsPage: React.FC = () => {
         <div className="text-center">
           <p className="text-red-600">Error loading search results. Please try again.</p>
           <button
-            onClick={() => window.location.reload()}
+            onClick={() => refetch()}
             className="mt-4 px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
           >
             Retry
@@ -204,18 +219,19 @@ const SearchResultsPage: React.FC = () => {
           <div className="flex items-center space-x-4">
             <select
               value={sortBy}
-              onChange={(e) => handleSortChange(e.target.value)}
+              onChange={(e) => handleSortChange(e.target.value as typeof sortBy)}
               className="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
             >
               <option value="relevance">Relevance</option>
               <option value="price">Price</option>
               <option value="newest">Newest</option>
               <option value="sales">Sales</option>
+              <option value="rating">Top rated</option>
             </select>
 
             <select
               value={sortOrder}
-              onChange={(e) => handleSortOrderChange(e.target.value)}
+              onChange={(e) => handleSortOrderChange(e.target.value as typeof sortOrder)}
               className="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
             >
               <option value="desc">Descending</option>
@@ -290,13 +306,13 @@ const SearchResultsPage: React.FC = () => {
                 <button
                   onClick={(e) => handleAddToCart(product, e)}
                   disabled={
-                    (product.stock || 0) <= 0 ||
+                    getAvailableProductQuantity(product) <= 0 ||
                     (isAddingToCart &&
                       addingId === (product._id || product.id))
                   }
                   className="mt-3 w-full py-2 rounded-lg transition-colors text-white disabled:bg-gray-400 disabled:cursor-not-allowed bg-blue-600 hover:bg-blue-700"
                 >
-                  {(product.stock || 0) <= 0
+                  {getAvailableProductQuantity(product) <= 0
                     ? "Out of Stock"
                     : isAddingToCart &&
                       addingId === (product._id || product.id)
@@ -320,7 +336,8 @@ const SearchResultsPage: React.FC = () => {
             </button>
 
             {Array.from({ length: Math.min(5, totalPages) }, (_, i) => {
-              const pageNum = i + 1;
+              const firstVisiblePage = Math.max(1, Math.min(page - 2, totalPages - 4));
+              const pageNum = firstVisiblePage + i;
               const isCurrentPage = pageNum === page;
               
               return (

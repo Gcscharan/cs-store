@@ -186,6 +186,23 @@ export async function assignPackedOrderToDeliveryBoy(params: {
         });
       }
 
+      // Keep the assignment offer trail aligned with the rider ID domain used
+      // by Order.assignmentHistory (DeliveryBoy._id). Same-rider retries return
+      // above, so each newly claimed assignment records one offer.
+      await Order.updateOne(
+        { _id: orderId, deliveryBoyId: (assignedDeliveryBoy as any)._id },
+        {
+          $push: {
+            assignmentHistory: {
+              riderId: (assignedDeliveryBoy as any)._id,
+              offeredAt: new Date(),
+              status: "offered",
+            },
+          },
+        },
+        { session }
+      );
+
       await DeliveryBoy.findByIdAndUpdate(
         (assignedDeliveryBoy as any)._id,
         {

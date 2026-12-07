@@ -1,0 +1,5 @@
+# Architecture status — consolidated checkpoint
+
+The architecture registry generator was run after the cross-batch integration and reports **64 architecture nodes, 64 connections, 4 workflows, 7 rules, 4 state machines, 53 mapped functionalities and 3 unmapped functionalities**. It discovered 1,306 application source files and reports 813 pending architecture annotations. `CUSTOMER-WISHLIST-001` was added with preserved existing IDs. Generated JSON/HTML artifacts are in `docs/platform-architecture/`; the generated master HTML artifact is at the repository root.
+
+Registry counts describe mapping metadata, not an assertion that every listed capability is production-complete. The remaining unmapped items and pending annotations need review. Safe platform regression is green: backend 2,754 passed / 0 failed (35 skipped, 2 todo), frontend 429/429, mobile 1,344/1,344. PostgreSQL/device/provider/deployment and complete E2E runtime checks remain deferred. F20 notification loss/duplicate delivery semantics remain an unresolved software reliability blocker. Avoid marking any functionality production-ready solely from registry presence or tests.

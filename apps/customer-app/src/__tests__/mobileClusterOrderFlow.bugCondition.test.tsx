@@ -255,7 +255,8 @@ describe('Bug Condition Exploration: Mobile Cluster Order Flow', () => {
         
         // Check if socket event handler checks for PACKED status and invalidates Clusters
         // Look for pattern: if (data.to === 'PACKED') { ... invalidateTags(['Clusters']) ... }
-        const hasPackedCheck = fileContent.includes("data.to === 'PACKED'") || fileContent.includes('data.to === "PACKED"');
+        const hasPackedCheck = fileContent.includes("data.to === 'PACKED'") || fileContent.includes('data.to === "PACKED"') ||
+          (fileContent.includes("statusTo === 'PACKED'") && /const statusTo\s*= String\(ev.to\s*\|\| ''\).toUpperCase\(\)/.test(fileContent));
         const hasClusterInvalidation = 
           fileContent.includes("invalidateTags(['Clusters'])") ||
           fileContent.includes('invalidateTags(["Clusters"])');

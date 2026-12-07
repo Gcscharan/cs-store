@@ -6,6 +6,7 @@ import { Text, View, Platform } from 'react-native';
 import { useSelector } from 'react-redux'; 
 import type { RootState } from '../store'; 
 import { logEvent } from '../utils/analytics';
+import { ExpoPushNotificationService } from '../utils/ExpoPushNotificationService';
  
 // Auth 
 import LoginScreen from '../screens/auth/LoginScreen'; 
@@ -58,6 +59,7 @@ import DeliverySignupScreen from '../screens/auth/DeliverySignupScreen';
 
 import WriteReviewScreen from '../screens/reviews/WriteReviewScreen';
 import AllReviewsScreen from '../screens/reviews/AllReviewsScreen';
+import WishlistScreen from '../screens/wishlist/WishlistScreen';
 
 const Stack = createStackNavigator(); 
 const Tab = createBottomTabNavigator(); 
@@ -158,6 +160,13 @@ export function RootNavigator() {
   const { status, user } = useSelector((s: RootState) => s.auth); 
   const routeNameRef = React.useRef<string | null>(null);
 
+  React.useEffect(() => {
+    if (status !== 'ACTIVE') return undefined;
+    const removeListeners = ExpoPushNotificationService.addNotificationListeners();
+    void ExpoPushNotificationService.handleTerminatedStateNotification();
+    return removeListeners;
+  }, [status]);
+
   return ( 
     <NavigationContainer
       ref={navigationRef}
@@ -190,6 +199,7 @@ export function RootNavigator() {
             )}
             <Stack.Screen name="Search" component={SearchScreen} /> 
             <Stack.Screen name="ProductDetail" component={ProductDetailScreen} /> 
+            <Stack.Screen name="Wishlist" component={WishlistScreen} />
             <Stack.Screen name="WriteReview" component={WriteReviewScreen} /> 
             <Stack.Screen name="AllReviews" component={AllReviewsScreen} /> 
             <Stack.Screen name="Checkout" component={CheckoutScreen} /> 

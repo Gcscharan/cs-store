@@ -21,11 +21,16 @@ type AnyFn = (...args: any[]) => any;
 
 function mockPaymentIntentFind(intents: any[]) {
   const { PaymentIntent } = require("../../src/domains/payments/models/PaymentIntent");
-  (PaymentIntent.find as AnyFn).mockReturnValue({
-    select: jest.fn().mockReturnValue({
-      lean: jest.fn().mockResolvedValue(intents),
-    }),
-  });
+  const query = {
+    select: jest.fn(),
+    sort: jest.fn(),
+    limit: jest.fn(),
+    lean: jest.fn().mockResolvedValue(intents),
+  };
+  query.select.mockReturnValue(query);
+  query.sort.mockReturnValue(query);
+  query.limit.mockReturnValue(query);
+  (PaymentIntent.find as AnyFn).mockReturnValue(query);
 }
 
 function mockOrderFindById(orderById: Record<string, any | null>) {
@@ -64,7 +69,12 @@ describe("stuckPaymentScanner", () => {
 
     const counts = await runStuckPaymentScanOnce({ now: new Date() });
 
-    expect((PaymentIntent.updateOne as AnyFn).mock.calls.length).toBe(0);
+    expect(PaymentIntent.updateOne).toHaveBeenCalledTimes(1);
+    expect(PaymentIntent.updateOne).toHaveBeenCalledWith(
+      { _id: "pi_1" },
+      { $set: { lastScannedAt: expect.any(Date) } }
+    );
+    expect((PaymentIntent.updateOne as AnyFn).mock.calls[0][1].$set).not.toHaveProperty("status");
     expect(counts.skippedPaid).toBe(1);
   });
 
@@ -114,7 +124,12 @@ describe("stuckPaymentScanner", () => {
 
     const counts = await runStuckPaymentScanOnce({ now: new Date() });
 
-    expect((PaymentIntent.updateOne as AnyFn).mock.calls.length).toBe(0);
+    expect(PaymentIntent.updateOne).toHaveBeenCalledTimes(1);
+    expect(PaymentIntent.updateOne).toHaveBeenCalledWith(
+      { _id: "pi_3" },
+      { $set: { lastScannedAt: expect.any(Date) } }
+    );
+    expect((PaymentIntent.updateOne as AnyFn).mock.calls[0][1].$set).not.toHaveProperty("status");
     expect(counts.locked).toBe(0);
     expect(counts.scanned).toBe(1);
   });

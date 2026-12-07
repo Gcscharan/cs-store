@@ -22,7 +22,7 @@ import { RefundRequest } from "../../src/domains/payments/models/RefundRequest";
 import { LedgerEntry } from "../../src/domains/payments/models/LedgerEntry";
 import { OutboxEvent } from "../../src/models/OutboxEvent";
 import { appendLedgerEntry } from "../../src/domains/payments/services/ledgerService";
-import { markRefundCompleted } from "../../src/domains/payments/refunds/refundService";
+import { __private__ as refundServicePrivate, markRefundCompleted } from "../../src/domains/payments/refunds/refundService";
 
 async function seedRefund() {
   const userId = new mongoose.Types.ObjectId();
@@ -87,13 +87,28 @@ describe("M7 — REFUND_COMPLETED customer notification", () => {
       Order.deleteMany({}),
       PaymentIntent.deleteMany({}),
       RefundRequest.deleteMany({}),
-      LedgerEntry.deleteMany({}),
+      // LedgerEntry is append-only through Mongoose; raw collection access is
+      // reserved for isolated test teardown.
+      LedgerEntry.collection.deleteMany({}),
       OutboxEvent.deleteMany({}),
     ]);
   });
 
   it("publishes exactly one REFUND_COMPLETED event addressed to the customer", async () => {
     const { userId, order, refund } = await seedRefund();
+
+    const captureRows = await LedgerEntry.find({
+      orderId: order._id,
+      paymentIntentId: refund.paymentIntentId,
+      eventType: "CAPTURE",
+    }).lean();
+    expect(captureRows).toHaveLength(1);
+    expect(captureRows[0].amount).toBe(500);
+    expect(refund.amount).toBe(500);
+    await expect(refundServicePrivate.sumCapturedAmount({
+      orderId: order._id,
+      paymentIntentId: refund.paymentIntentId,
+    })).resolves.toBe(500);
 
     const res = await markRefundCompleted({
       refundRequestId: String(refund._id),
@@ -127,5 +142,39 @@ describe("M7 — REFUND_COMPLETED customer notification", () => {
 
     const events = await OutboxEvent.find({ eventType: "REFUND_COMPLETED" }).lean();
     expect(events).toHaveLength(1);
+  });
+
+  it("rolls the refund ledger back if completing the refund request fails", async () => {
+    const { order, refund } = await seedRefund();
+    const saveSpy = jest.spyOn(RefundRequest.prototype, "save").mockImplementationOnce(async function () {
+      throw new Error("simulated refund request persistence failure");
+    } as any);
+
+    await expect(markRefundCompleted({
+      refundRequestId: String(refund._id),
+      gatewayRefundId: "rfnd_test_rollback",
+    })).rejects.toThrow("simulated refund request persistence failure");
+    saveSpy.mockRestore();
+
+    const refundLedgerRows = await LedgerEntry.find({
+      orderId: order._id,
+      paymentIntentId: refund.paymentIntentId,
+      eventType: "REFUND",
+      refundId: String(refund._id),
+    }).lean();
+    expect(refundLedgerRows).toHaveLength(0);
+    expect((await RefundRequest.findById(refund._id).lean())?.status).toBe("PROCESSING");
+
+    await expect(markRefundCompleted({
+      refundRequestId: String(refund._id),
+      gatewayRefundId: "rfnd_test_retry",
+    })).resolves.toMatchObject({ status: "COMPLETED", ledgerCreated: true });
+    const committedRefundRows = await LedgerEntry.find({
+      orderId: order._id,
+      paymentIntentId: refund.paymentIntentId,
+      eventType: "REFUND",
+      refundId: String(refund._id),
+    }).lean();
+    expect(committedRefundRows).toHaveLength(1);
   });
 });

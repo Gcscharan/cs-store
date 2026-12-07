@@ -21,8 +21,6 @@ import VoiceListeningModal from '../../components/VoiceListeningModal';
 
 import { CURATED_CATEGORIES, MASTER_CATEGORIES, matchesCategoryFilter } from '../../constants/categoriesConfig';
 
-const DEFAULT_CATEGORY_IMAGE = { uri: "https://images.unsplash.com/photo-1549007994-cb92caebd54b?q=80&w=200&auto=format&fit=crop" }; // Fallback
-
 const getImageUrl = (images?: any[]): string | undefined => {
   const first = images?.[0];
   if (!first) return undefined;
@@ -135,12 +133,14 @@ const CategoryCard = memo(({ item, onSelect }: any) => {
               </Text>
             )}
           </View>
-        ) : (
+        ) : item.image ? (
           <Image 
-            source={item.image || DEFAULT_CATEGORY_IMAGE} 
+            source={item.image}
             style={s.catImage} 
             resizeMode="contain" 
           />
+        ) : (
+          <Text style={s.tileMainText} accessibilityLabel={`${item.name} category`}>{item.name.slice(0, 1)}</Text>
         )}
       </View>
       <Text style={s.categoryName} numberOfLines={2}> 
@@ -382,7 +382,7 @@ export default function CategoriesScreen({ navigation, route }: any) {
 
   // PRODUCTS VIEW - when category selected 
   if (selectedCategory) { 
-    const categoryInfo = CURATED_CATEGORIES.find(c => c.name === selectedCategory) || { name: selectedCategory, image: DEFAULT_CATEGORY_IMAGE };
+    const categoryInfo = CURATED_CATEGORIES.find(c => c.name === selectedCategory) || { name: selectedCategory };
     
     return ( 
       <View style={s.container}> 

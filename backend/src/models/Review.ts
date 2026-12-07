@@ -1,4 +1,5 @@
 import mongoose, { Document, Schema } from "mongoose";
+import { isValidReviewImageUrl } from "../utils/reviewValidation";
 
 export interface IReview extends Document {
   _id: mongoose.Types.ObjectId;
@@ -48,14 +49,9 @@ const ReviewSchema = new Schema<IReview>(
       validate: {
         validator: function(url: string) {
           // Basic URL validation
-          try {
-            new URL(url);
-            return true;
-          } catch {
-            return false;
-          }
+          return isValidReviewImageUrl(url);
         },
-        message: "Invalid image URL format"
+        message: "Image URL must use http or https"
       }
     }],
   },

@@ -60,10 +60,13 @@ export default function DeliveryHelpCenterScreen({ navigation }: any) {
         }),
       });
       if (res.ok) {
+        const result = await res.json();
         logEvent('help_issue_submitted', { issueType: issueId });
         Alert.alert(
           'Request Submitted',
-          'Our support team has received your request and will reach out shortly. For urgent help you can also call us.',
+          result?.requestId
+            ? `Support request ${result.requestId} is ${String(result.status || 'OPEN').replace('_', ' ').toLowerCase()}.`
+            : 'Your support request was submitted.',
           [
             { text: 'Call Support', onPress: () => Linking.openURL('tel:9391795162') },
             { text: 'OK', style: 'cancel' },

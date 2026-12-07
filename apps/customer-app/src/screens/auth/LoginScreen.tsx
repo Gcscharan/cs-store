@@ -8,7 +8,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useDispatch } from 'react-redux'; 
 import { useSendOtpMutation, useVerifyOtpMutation } from '../../api/authApi'; 
-import * as SecureStore from 'expo-secure-store'; 
+import { storage } from '../../utils/storage';
 import { ScreenHeader } from '../../components/ScreenHeader';
 import { Colors } from '../../constants/colors';
 import { setUser, setTokens, setStatus } from '../../store/slices/authSlice'; 
@@ -46,9 +46,7 @@ export default function LoginScreen({ navigation }: any) {
       return; 
     } 
     try {
-      console.log('🔥 Sending OTP for phone:', phone);
       const result = await sendOtp({ phone }).unwrap(); // Removed mode parameter
-      console.log('✅ OTP sent successfully:', result);
       
       // DEVELOPMENT ONLY: surface the OTP as a header toast popup.
       // The backend returns `otp` in the send-otp response when running in
@@ -72,9 +70,7 @@ export default function LoginScreen({ navigation }: any) {
       setStep('otp'); 
       startTimer(); 
     } catch (err: any) {
-      console.error('❌ Send OTP failed:', err);
-      console.error('❌ Error data:', err?.data);
-      console.error('❌ Error status:', err?.status);
+      console.warn('OTP request failed', { status: err?.status ?? 'unknown' });
       Alert.alert('Error', err?.data?.message || err?.data?.error || 'Failed to send OTP'); 
     } 
   }; 
@@ -115,10 +111,12 @@ export default function LoginScreen({ navigation }: any) {
 
       // Existing user - complete login
       const authResult = result as import('../../api/authApi').AuthResponse;
-      await SecureStore.setItemAsync('accessToken', authResult.accessToken); 
-      if (authResult.refreshToken) { 
-        await SecureStore.setItemAsync('refreshToken', authResult.refreshToken); 
-      } 
+      await storage.setItem('accessToken', authResult.accessToken);
+      if (authResult.refreshToken) {
+        await storage.setItem('refreshToken', authResult.refreshToken);
+      } else {
+        await storage.removeItem('refreshToken');
+      }
       
       logEvent('otp_verified_success');
       setIsSuccess(true);
@@ -130,7 +128,6 @@ export default function LoginScreen({ navigation }: any) {
       })); 
       dispatch(setUser(authResult.user)); 
       dispatch(setStatus('ACTIVE'));
-      console.log("🔐 LOGIN COMPLETE", {userId: authResult.user?.id, time: Date.now()});
 
     } catch (err: any) { 
       logEvent('otp_verification_failed');

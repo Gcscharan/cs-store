@@ -51,6 +51,17 @@ export interface AddressesResponse {
   defaultAddressId: string | null;
 }
 
+function normalizeDefaultAddress(addresses: IAddress[], preferredId?: string): void {
+  if (addresses.length === 0) return;
+  const preferred = preferredId
+    ? addresses.find((address) => address._id.toString() === preferredId)
+    : undefined;
+  const selected = preferred || addresses.find((address) => address.isDefault) || addresses[0];
+  for (const address of addresses) {
+    address.isDefault = address._id.toString() === selected._id.toString();
+  }
+}
+
 export class UserAddressService {
   private userRepository: UserRepository;
 
@@ -81,7 +92,9 @@ export class UserAddressService {
         defaultAddressId,
       };
     } catch (error) {
-      logger.error("Error fetching user addresses:", error);
+      logger.error("Error fetching user addresses", {
+        errorType: error instanceof Error ? error.name : "UnknownError",
+      });
       throw error;
     }
   }
@@ -89,6 +102,10 @@ export class UserAddressService {
   async addUserAddress(userId: string, addressData: AddressCreateData): Promise<AddressData> {
     try {
       const { name, label, pincode, city, state, addressLine, phone, isDefault } = addressData;
+
+      if (isDefault !== undefined && typeof isDefault !== "boolean") {
+        throw new Error("isDefault must be a boolean");
+      }
 
       if (!label || !pincode || !city || !addressLine) {
         throw new Error("Missing required fields");
@@ -131,7 +148,7 @@ export class UserAddressService {
         phone: phone || "",
         lat: geocodeResult.lat,
         lng: geocodeResult.lng,
-        isDefault: isDefault || false,
+        isDefault: isDefault === true,
         isGeocoded: true,
         coordsSource: coordsSource,
       };
@@ -146,6 +163,12 @@ export class UserAddressService {
       newAddress.admin_district = resolved.admin_district;
 
       user.addresses.push(newAddress);
+      normalizeDefaultAddress(
+        user.addresses,
+        isDefault === true || !user.addresses.some((addr: any) => addr.isDefault)
+          ? newAddress._id.toString()
+          : undefined
+      );
       await this.userRepository.save(user);
 
       const savedAddress: any = user.addresses[user.addresses.length - 1];
@@ -155,7 +178,9 @@ export class UserAddressService {
 
       return cleanAddress;
     } catch (error) {
-      logger.error("Error adding user address:", error);
+      logger.error("Error adding user address", {
+        errorType: error instanceof Error ? error.name : "UnknownError",
+      });
       throw error;
     }
   }
@@ -175,6 +200,9 @@ export class UserAddressService {
       }
 
       const { name, label, pincode, city, state, addressLine, phone, isDefault } = updateData;
+      if (isDefault !== undefined && typeof isDefault !== "boolean") {
+        throw new Error("isDefault must be a boolean");
+      }
 
       const addressChanged = 
         (addressLine && addressLine !== address.addressLine) ||
@@ -214,16 +242,12 @@ export class UserAddressService {
       if (state) address.state = state;
       if (addressLine) address.addressLine = addressLine;
       if (phone !== undefined) address.phone = phone || "";
-      if (isDefault !== undefined) {
-        if (isDefault) {
-          user.addresses.forEach((addr: any) => {
-            if (addr._id.toString() !== addressId) {
-              addr.isDefault = false;
-            }
-          });
-        }
-        address.isDefault = isDefault;
-      }
+      const preferredDefaultId = isDefault === true
+        ? addressId
+        : isDefault === false && address.isDefault
+          ? user.addresses.find((addr: any) => addr._id.toString() !== addressId)?._id.toString() || addressId
+          : undefined;
+      if (isDefault !== undefined) address.isDefault = isDefault;
 
       const finalPincode = (pincode || address.pincode || "").toString();
       const finalCity = (city || address.city || "").toString();
@@ -240,6 +264,7 @@ export class UserAddressService {
       address.postal_district = resolved.postal_district;
       address.admin_district = resolved.admin_district;
 
+      normalizeDefaultAddress(user.addresses, preferredDefaultId);
       await this.userRepository.save(user);
 
       return {
@@ -247,7 +272,9 @@ export class UserAddressService {
         id: address._id.toString(),
       };
     } catch (error) {
-      logger.error("Error updating user address:", error);
+      logger.error("Error updating user address", {
+        errorType: error instanceof Error ? error.name : "UnknownError",
+      });
       throw error;
     }
   }
@@ -272,9 +299,7 @@ export class UserAddressService {
         (addr: any) => addr._id.toString() !== addressId
       );
 
-      if (wasDefault && user.addresses.length > 0) {
-        user.addresses[0].isDefault = true;
-      }
+      normalizeDefaultAddress(user.addresses);
 
       await this.userRepository.save(user);
 
@@ -283,7 +308,9 @@ export class UserAddressService {
         defaultUpdated: wasDefault && user.addresses.length > 0,
       };
     } catch (error) {
-      logger.error("Error deleting user address:", error);
+      logger.error("Error deleting user address", {
+        errorType: error instanceof Error ? error.name : "UnknownError",
+      });
       throw error;
     }
   }
@@ -302,11 +329,7 @@ export class UserAddressService {
         throw new Error("Address not found");
       }
 
-      user.addresses.forEach((addr: any) => {
-        addr.isDefault = false;
-      });
-
-      address.isDefault = true;
+      normalizeDefaultAddress(user.addresses, addressId);
 
       await this.userRepository.save(user);
 
@@ -315,7 +338,9 @@ export class UserAddressService {
         id: address._id.toString(),
       };
     } catch (error) {
-      logger.error("Error setting default address:", error);
+      logger.error("Error setting default address", {
+        errorType: error instanceof Error ? error.name : "UnknownError",
+      });
       throw error;
     }
   }

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Offline, source-grounded Vyaparasetu platform architecture explorer">
+  <title>Vyaparasetu | Architecture Explorer</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">V</span><div><strong>Vyaparasetu</strong><small>Platform architecture</small></div></div>
+    <div class="search-wrap"><input id="search" type="search" placeholder="Search flows, rules, APIs, source files…" aria-label="Search architecture"><kbd>/</kbd></div>
+    <div class="top-actions"><button id="exportJson" class="button secondary">Export tracker</button><button id="importJson" class="button secondary">Import</button><input id="importFile" type="file" accept="application/json" hidden></div>
+  </header>
+  <nav id="tabs" class="tabs" aria-label="Architecture views"></nav>
+  <div class="layout">
+    <aside class="sidebar"><div class="side-heading"><span>EXPLORER</span><button id="collapseTree" class="icon-button" title="Collapse all">−</button></div><div id="tree" class="tree"></div><div class="filter-block"><div class="side-heading"><span>FILTERS</span></div><label>Platform<select id="platformFilter"><option value="">All platforms</option></select></label><label>Status<select id="statusFilter"><option value="">All evidence statuses</option></select></label><label>Role<select id="roleFilter"><option value="">All roles</option></select></label></div><div class="legend"><div class="side-heading"><span>LEGEND</span></div><p><i class="dot runtime"></i> Runtime verified</p><p><i class="dot connected"></i> Source connected</p><p><i class="dot partial"></i> Partial / needs review</p><p><i class="dot missing"></i> Gap or missing connection</p><p><i class="line"></i> Direct execution</p><p><i class="line dashed"></i> Dependency</p></div></aside>
+    <main id="main" class="main"></main>
+    <aside id="details" class="details"><div class="empty-detail"><span class="detail-icon">⌘</span><h3>Choose an architecture item</h3><p>Inspect source evidence, business rules, dependencies and known gaps.</p></div></aside>
+  </div>
+  <div id="toast" class="toast" role="status"></div>
+  <script src="data/architecture.json" type="application/json" id="architectureData"></script>
+  <script src="data/workflows.json" type="application/json" id="workflowData"></script>
+  <script src="data/business-rules.json" type="application/json" id="ruleData"></script>
+  <script src="data/state-machines.json" type="application/json" id="stateData"></script>
+  <script src="data/dependencies.json" type="application/json" id="dependencyData"></script>
+  <script src="data/implementation-status.json" type="application/json" id="statusData"></script>
+  <script src="data/audit-coverage.json" type="application/json" id="coverageData"></script>
+  <script src="app.js"></script>
+</body>
+</html>

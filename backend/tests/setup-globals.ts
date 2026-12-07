@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 dotenv.config({ path: '.env.test', override: true });
 
 process.env.NODE_ENV = "test";
+process.env.TEST_DB_ISOLATION = "mongodb-memory-replset";
 process.env.MONGOMS_STARTUP_TIMEOUT = process.env.MONGOMS_STARTUP_TIMEOUT || "120000"; // Increased timeout
 process.env.MONGOMS_DOWNLOAD_DIR = process.env.MONGOMS_DOWNLOAD_DIR || "./.mongodb-binaries"; // Cache binaries
 process.env.MOCK_OTP = process.env.MOCK_OTP || "true";
@@ -14,8 +15,18 @@ process.env.RAZORPAY_WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET || "te
 process.env.CLOUDINARY_CLOUD_NAME = process.env.CLOUDINARY_CLOUD_NAME || "test-cloud";
 process.env.CLOUDINARY_API_KEY = process.env.CLOUDINARY_API_KEY || "test-key";
 process.env.CLOUDINARY_API_SECRET = process.env.CLOUDINARY_API_SECRET || "test-secret";
-process.env.REDIS_URL = process.env.REDIS_URL || "redis://localhost:6379";
-process.env.MONGODB_URI = process.env.MONGODB_URI || "mongodb://localhost:27017/test";
+process.env.REDIS_URL = "redis://127.0.0.1:1/vyaparasetu_test_blocked";
+// Never honor a Mongo URI from .env files or the invoking shell in test mode.
+// The test fixture replaces this deny-by-default URI with its ephemeral replset.
+process.env.MONGODB_URI = "mongodb://127.0.0.1:1/vyaparasetu_test_blocked";
+process.env.MONGO_URI = process.env.MONGODB_URI;
+// PostgreSQL integration tests use their separate opt-in guarded config. The
+// default suite must not inherit developer/production connection settings.
+delete process.env.POSTGRES_URL;
+delete process.env.DATABASE_URL;
+process.env.PGHOST = "127.0.0.1";
+process.env.PGPORT = "1";
+process.env.PGDATABASE = "vyaparasetu_test_blocked";
 
 process.env.SELLER_LEGAL_NAME = process.env.SELLER_LEGAL_NAME || "Test Seller Pvt Ltd";
 process.env.SELLER_GSTIN = process.env.SELLER_GSTIN || "29AABCU9603R1ZM";
@@ -25,22 +36,21 @@ process.env.SELLER_STATE = process.env.SELLER_STATE || "Karnataka";
 process.env.SELLER_STATE_CODE = process.env.SELLER_STATE_CODE || "29";
 process.env.SELLER_PINCODE = process.env.SELLER_PINCODE || "560001";
 
-import { MongoMemoryReplSet } from "mongodb-memory-server";
 import mongoose from "mongoose";
-
-const MONGO_URI = "mongodb://127.0.0.1:27017/test-db";
+import { clearMongoIdentityFixtures, registerMongoIdentityFixture } from "./helpers/mongoIdentityFixtureStore";
+import {
+  assertIsolatedMongoConnection,
+  startIsolatedMongoReplSet,
+  stopIsolatedMongoReplSet,
+} from "./helpers/isolatedMongoReplSet";
 
 type GlobalWithMongo = typeof globalThis & {
-  __mongoMemoryReplSet?: MongoMemoryReplSet;
-  __mongoSuiteRefCount?: number;
   __jestOriginalSetInterval?: typeof globalThis.setInterval;
   __jestIntervalIds?: any[];
 };
 
 beforeAll(async () => {
   const g = globalThis as GlobalWithMongo;
-
-  g.__mongoSuiteRefCount = Number(g.__mongoSuiteRefCount || 0) + 1;
 
   if (!g.__jestOriginalSetInterval) {
     g.__jestOriginalSetInterval = globalThis.setInterval;
@@ -52,57 +62,44 @@ beforeAll(async () => {
     };
   }
 
-  // Use local MongoDB instead of MongoMemoryServer
-  if (mongoose.connection.readyState === 0) {
-    await mongoose.connect(MONGO_URI);
-  }
+  await startIsolatedMongoReplSet();
 });
 
 afterAll(async () => {
   const g = globalThis as GlobalWithMongo;
-
-  if (mongoose.connection.readyState !== 0) {
-    await mongoose.connection.dropDatabase().catch(() => undefined);
-  }
-
-  g.__mongoSuiteRefCount = Math.max(0, Number(g.__mongoSuiteRefCount || 0) - 1);
-  if (g.__mongoSuiteRefCount === 0) {
-    if (g.__jestIntervalIds?.length) {
-      for (const id of g.__jestIntervalIds) {
-        try {
-          clearInterval(id);
-        } catch {
-          // ignore
-        }
+  if (g.__jestIntervalIds?.length) {
+    for (const id of g.__jestIntervalIds) {
+      try {
+        clearInterval(id);
+      } catch {
+        // ignore
       }
     }
-    if (g.__jestOriginalSetInterval) {
-      (globalThis as any).setInterval = g.__jestOriginalSetInterval;
-    }
-
-    if (mongoose.connection.readyState !== 0) {
-      await mongoose.connection.close().catch(() => undefined);
-      await mongoose.disconnect().catch(() => undefined);
-    }
-
-    // Forcefully close any remaining Redis connections if they exist
-    try {
-      const { redis } = require("../src/config/redis");
-      if (redis && typeof redis.quit === "function") {
-        await redis.quit().catch(() => undefined);
-      }
-    } catch {
-      // ignore
-    }
-
-    // No need to stop MongoMemoryServer anymore
-
-    delete g.__jestOriginalSetInterval;
-    delete g.__jestIntervalIds;
   }
+  if (g.__jestOriginalSetInterval) {
+    (globalThis as any).setInterval = g.__jestOriginalSetInterval;
+  }
+
+  await stopIsolatedMongoReplSet();
+
+  // Forcefully close any remaining Redis connections if they exist. Redis is
+  // mocked by tests/setup.ts; this cannot reach an external Redis service.
+  try {
+    const { redis } = require("../src/config/redis");
+    if (redis && typeof redis.quit === "function") {
+      await redis.quit().catch(() => undefined);
+    }
+  } catch {
+    // ignore
+  }
+
+  delete g.__jestOriginalSetInterval;
+  delete g.__jestIntervalIds;
 });
 
 beforeEach(async () => {
+  assertIsolatedMongoConnection();
+  clearMongoIdentityFixtures();
   try {
     const g = globalThis as any;
     if (typeof g.__resetRedisMockStore === "function") {
@@ -143,6 +140,7 @@ beforeEach(async () => {
   };
   console.log("Creating user with data:", { ...userData, passwordHash: "[HASHED]" });
   const user = await User.create(userData);
+  registerMongoIdentityFixture(user);
   console.log("Created user:", { 
     id: user._id, 
     phone: user.phone, 

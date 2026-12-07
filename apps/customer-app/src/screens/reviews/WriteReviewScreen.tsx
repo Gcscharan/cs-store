@@ -24,6 +24,7 @@ import { storage } from '../../utils/storage';
 import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
 import { HomeStackParamList } from '../../navigation/types';
+import { canSubmitReview } from '../../utils/reviewForm';
 
 const RATING_LABELS: Record<number, string> = {
   1: 'Poor',
@@ -163,11 +164,6 @@ export default function WriteReviewScreen() {
       Alert.alert('Rating required', 'Please select a star rating before submitting.');
       return;
     }
-    if (!comment.trim() || comment.trim().length < 10) {
-      Alert.alert('Review too short', 'Please write at least 10 characters in your review.');
-      return;
-    }
-
     try {
       if (isEditing) {
         await updateReview({
@@ -192,12 +188,12 @@ export default function WriteReviewScreen() {
         ]);
       }
     } catch (e: any) {
-      const msg = e?.data?.message || 'Failed to submit review. Please try again.';
+      const msg = e?.data?.error?.message || e?.data?.message || 'Failed to submit review. Please try again.';
       Alert.alert('Error', msg);
     }
   };
 
-  const canSubmit = rating > 0 && comment.trim().length >= 10 && !isSubmitting && !isUploading;
+  const canSubmit = canSubmitReview(rating, isSubmitting, isUploading);
 
   return (
     <View style={s.container}>
@@ -239,7 +235,7 @@ export default function WriteReviewScreen() {
           </View>
 
           <View style={s.section}>
-            <Text style={s.sectionLabel}>Comment</Text>
+            <Text style={s.sectionLabel}>Comment (Optional)</Text>
             <TextInput
               style={s.textInput}
               placeholder="Tell us what you like or dislike about this product"
@@ -248,6 +244,7 @@ export default function WriteReviewScreen() {
               numberOfLines={4}
               value={comment}
               onChangeText={setComment}
+              maxLength={1000}
               textAlignVertical="top"
             />
           </View>
@@ -290,9 +287,9 @@ export default function WriteReviewScreen() {
 
         <View style={s.footer}>
           <TouchableOpacity
-            style={[s.submitBtn, (rating === 0 || isSubmitting) && s.submitBtnDisabled]}
+            style={[s.submitBtn, !canSubmit && s.submitBtnDisabled]}
             onPress={handleSubmit}
-            disabled={rating === 0 || isSubmitting}
+            disabled={!canSubmit}
           >
             {isSubmitting ? (
               <ActivityIndicator size="small" color={Colors.white} />

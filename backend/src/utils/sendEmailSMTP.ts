@@ -3,21 +3,21 @@ import nodemailer from "nodemailer";
 
 // Create Gmail SMTP transporter
 const createTransporter = () => {
-  // Force the correct Gmail credentials
-  const gmailUser = "gcs.charan@gmail.com";
-  const gmailPass = "nwppbjguzdcjdekr"; // Gmail App Password (no spaces)
+  const gmailUser = process.env.EMAIL_USER;
+  const gmailPass = process.env.EMAIL_PASS;
+  if (!gmailUser || !gmailPass) {
+    throw new Error("EMAIL_USER and EMAIL_PASS must be configured for SMTP delivery");
+  }
 
-  logger.info("🔧 SMTP Configuration:", {
-    user: gmailUser,
-    pass: gmailPass.substring(0, 4) + "****", // Hide password in logs
-    host: "smtp.gmail.com",
-    port: 587,
+  logger.info("SMTP configuration loaded", {
+    host: process.env.EMAIL_HOST || "smtp.gmail.com",
+    port: Number(process.env.EMAIL_PORT || 587),
   });
 
   return nodemailer.createTransport({
     service: "gmail",
-    host: "smtp.gmail.com",
-    port: 587,
+    host: process.env.EMAIL_HOST || "smtp.gmail.com",
+    port: Number(process.env.EMAIL_PORT || 587),
     secure: false, // true for 465, false for other ports
     auth: {
       user: gmailUser,
@@ -67,7 +67,7 @@ export const sendEmailOTP = async (
     `;
 
     const mailOptions = {
-      from: `"CS Store" <gcs.charan@gmail.com>`,
+      from: `"CS Store" <${process.env.EMAIL_USER}>`,
       to: email,
       subject: "Your CS Store OTP - Login Verification",
       html: htmlContent,
@@ -80,18 +80,6 @@ export const sendEmailOTP = async (
   } catch (error) {
     logger.error("❌ Gmail SMTP failed:", error);
 
-    // Fallback to console logging
-    logger.info("=".repeat(80));
-    logger.info("📧 EMAIL OTP SENT (CONSOLE FALLBACK)");
-    logger.info("=".repeat(80));
-    logger.info(`📧 To: ${email}`);
-    logger.info(`🔑 OTP: ${otp}`);
-    logger.info(`⏰ Valid for: 10 minutes`);
-    logger.info(`📅 Time: ${new Date().toLocaleString()}`);
-    logger.info("=".repeat(80));
-    logger.info("✅ Use this OTP in your frontend to complete login");
-    logger.info("=".repeat(80));
-    logger.info("💡 SMTP configuration needed for real email delivery");
-    logger.info("=".repeat(80));
+    logger.warn("Email OTP delivery failed; code omitted from logs");
   }
 };

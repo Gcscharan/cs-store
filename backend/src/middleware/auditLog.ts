@@ -7,6 +7,7 @@ function isPlainObject(v: any): v is Record<string, any> {
 
 function shouldRedactKey(key: string): boolean {
   const k = String(key || "").toLowerCase();
+  const piiKey = k.replace(/[^a-z0-9]/g, "");
   return (
     k.includes("password") ||
     k.includes("signature") ||
@@ -15,7 +16,8 @@ function shouldRedactKey(key: string): boolean {
     k.includes("secret") ||
     k.includes("token") ||
     k.includes("authorization") ||
-    k.includes("cookie")
+    k.includes("cookie") ||
+    ["email", "phone", "mobile", "address", "firstname", "lastname", "fullname", "name"].some((part) => piiKey.includes(part))
   );
 }
 

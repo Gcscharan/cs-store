@@ -1,4 +1,5 @@
 import mongoose, { Document, Schema } from "mongoose";
+import { DISPATCH_WAREHOUSE } from "../config/warehouse";
 
 export type VehicleType = "AUTO";
 
@@ -111,12 +112,12 @@ const RouteSchema = new Schema<IRoute>(
     depotLat: {
       type: Number,
       required: true,
-      default: 17.094,
+      default: DISPATCH_WAREHOUSE.lat,
     },
     depotLng: {
       type: Number,
       required: true,
-      default: 80.598,
+      default: DISPATCH_WAREHOUSE.lng,
     },
     // Outlier detection fields
     isOutlierRoute: {

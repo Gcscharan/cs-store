@@ -36,6 +36,9 @@ module.exports = {
   setupFiles: ["<rootDir>/tests/setup.ts"],
   setupFilesAfterEnv: ["<rootDir>/tests/setup-globals.ts"],
   testTimeout: 120000, // Increased from 60000 to 120000
+  // Each suite provisions its own in-memory replica set; serialize to keep
+  // resource use predictable while retaining transaction support.
+  maxWorkers: 1,
   moduleFileExtensions: ["ts", "js", "json"],
   verbose: true,
   clearMocks: true,

@@ -4,7 +4,8 @@ import { Request, Response } from "express";
 import { createRazorpayPaymentIntent } from "../services/paymentIntentService";
 import { PaymentIntent } from "../models/PaymentIntent";
 import { isNewPaymentIntentCreationEnabled } from "../config/killSwitches";
-logger.error("🔥🔥🔥 PAYMENT INTENT CONTROLLER LOADED 🔥🔥🔥");
+import { Order } from "../../../models/Order";
+import mongoose from "mongoose";
 /**
  * POST /api/payment-intents
  */
@@ -51,7 +52,15 @@ export async function createPaymentIntent(req: Request, res: Response) {
       logger.warn("[CTRL][KILL_SWITCH_ACTIVE]");
 
       if (idempotencyKey) {
-        const existing = await PaymentIntent.findOne({ idempotencyKey }).lean();
+        // A globally unique idempotency key is not an authorization credential.
+        // Scope retries to this order and confirm the authenticated owner before
+        // returning a previously stored checkout payload.
+        const ownsOrder = mongoose.Types.ObjectId.isValid(orderId)
+          ? await Order.exists({ _id: orderId, userId })
+          : null;
+        const existing = ownsOrder
+          ? await PaymentIntent.findOne({ idempotencyKey, orderId }).lean()
+          : null;
         if (existing) {
           logger.info("[CTRL][KILL_SWITCH_RETURN_EXISTING]", {
             paymentIntentId: String((existing as any)._id),

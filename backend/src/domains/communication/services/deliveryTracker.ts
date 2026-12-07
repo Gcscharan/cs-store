@@ -202,11 +202,23 @@ export async function batchUpdateLifecycleStatus(
       };
       if (update.error) {
         setFields[`lifecycle.${update.channel}.error`] = update.error;
+      } else {
+        setFields[`lifecycle.${update.channel}.error`] = undefined;
       }
+
+      const statusField = `lifecycle.${update.channel}.status`;
+      const allowedPriorStatuses = PRIOR_STATUSES_ALLOWING[update.status];
 
       return {
         updateOne: {
-          filter: { _id: new mongoose.Types.ObjectId(update.notificationId) },
+          filter: {
+            _id: new mongoose.Types.ObjectId(update.notificationId),
+            $or: [
+              { [statusField]: { $exists: false } },
+              { [statusField]: null },
+              { [statusField]: { $in: allowedPriorStatuses } },
+            ],
+          },
           update: { $set: setFields },
         },
       };

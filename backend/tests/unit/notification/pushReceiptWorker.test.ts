@@ -23,10 +23,12 @@ jest.mock("../../../src/models/PushReceipt", () => ({
   },
 }));
 
-const mockDeviceDeleteOne = jest.fn();
-jest.mock("../../../src/models/UserDeviceToken", () => ({
-  __esModule: true,
-  default: { deleteOne: (...args: any[]) => mockDeviceDeleteOne(...args) },
+const mockRemoveDeviceToken = jest.fn();
+jest.mock("../../../src/postgres/userDeviceTokens", () => ({
+  registerDeviceToken: jest.fn(),
+  readDeviceTokens: jest.fn(),
+  removeDeviceToken: (...args: any[]) => mockRemoveDeviceToken(...args),
+  removeUserDeviceTokens: jest.fn(),
 }));
 
 const mockUserUpdateOne = jest.fn();
@@ -64,7 +66,7 @@ describe("PushReceiptWorker", () => {
     jest.clearAllMocks();
     _resetReceiptWorker();
     mockReceiptUpdateOne.mockResolvedValue({ modifiedCount: 1 });
-    mockDeviceDeleteOne.mockResolvedValue({ deletedCount: 1 });
+    mockRemoveDeviceToken.mockResolvedValue(undefined);
     mockUserUpdateOne.mockResolvedValue({ modifiedCount: 0 });
     mockUpdateLifecycle.mockResolvedValue(undefined);
   });
@@ -132,7 +134,7 @@ describe("PushReceiptWorker", () => {
 
     await _tick();
 
-    expect(mockDeviceDeleteOne).toHaveBeenCalledWith({ token: "ExponentPushToken[DEAD]" });
+    expect(mockRemoveDeviceToken).toHaveBeenCalledWith("ExponentPushToken[DEAD]");
     expect(mockUserUpdateOne).toHaveBeenCalledWith(
       { _id: "u3", expoPushToken: "ExponentPushToken[DEAD]" },
       { $unset: { expoPushToken: 1 } }

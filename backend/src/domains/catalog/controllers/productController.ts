@@ -3,7 +3,6 @@ import { Request, Response } from "express";
 import { Product } from "../../../models/Product";
 import { AuthRequest } from "../../../middleware/auth";
 import { dispatchToAllUsers } from "../../communication/services/notificationService";
-import { ProductImage } from "../../../types/image";
 import multer from "multer";
 import { MediaImageService } from "../../media/services/MediaImageService";
 import { invalidateCache } from "../../../middleware/cache";
@@ -15,35 +14,26 @@ import {
   cacheSetJson,
 } from "../../../utils/productReadCache";
 import { translateProduct } from "../../../services/autoTranslateService";
+import { parseProductStock, updateProductWithStockGuard } from "../services/productStockUpdate";
+import { isProductSkuConflict, isValidProductPricePair, PRODUCT_CATEGORIES, validateProductWrite } from "../services/productLifecycle";
+import { versionService } from '../../../services/versionService';
+import { stockMonitorService } from '../../../services/stockMonitorService';
+import { getPostgresPool } from '../../../postgres/pool';
+import { PostgresMediaRepository } from '../../media/repositories/PostgresMediaRepository';
+import { MediaStorageService } from '../../media/services/PostgresMediaStorageService';
+import { assertPostgresProductMediaUnreferenced } from '../../media/services/productMediaOwnership';
+import { validateAndProcessProductImage } from '../../../utils/productImageValidation';
 
 const mediaService = new MediaImageService();
 
 const SELLABLE_PRODUCT_FILTER: any = {
   deletedAt: null,
   isSellable: { $ne: false },
+  isActive: { $ne: false },
+  status: { $ne: "draft" },
 };
 
-// Valid product categories from schema
-const VALID_CATEGORIES = [
-  "chocolates",
-  "biscuits", 
-  "ladoos",
-  "cakes",
-  "hot_snacks",
-  "groceries",
-  "vegetables",
-  "fruits",
-  "dairy",
-  "meat",
-  "beverages",
-  "snacks",
-  "household",
-  "personal_care",
-  "medicines",
-  "electronics",
-  "clothing",
-  "other",
-];
+const VALID_CATEGORIES = PRODUCT_CATEGORIES;
 
 // Helper to normalize legacy images to ProductImage
 export async function normalizeProductImages(product: any): Promise<any> {
@@ -277,89 +267,42 @@ export const getProductById = async (
   }
 };
 
-// CREATE PRODUCT — FIXED WITH CLOUDINARY UPLOAD + VARIANTS + METADATA
+// CREATE PRODUCT — product image bytes are persisted in PostgreSQL
 export const createProduct = async (
   req: Request,
   res: Response
 ): Promise<any> => {
+  const newlyStoredMediaIds: string[] = [];
+  let productPersisted = false;
+  const cleanupUnattachedMedia = async () => {
+    if (newlyStoredMediaIds.length === 0) return;
+    try {
+      const storage = new MediaStorageService(new PostgresMediaRepository(getPostgresPool()));
+      await Promise.allSettled(newlyStoredMediaIds.map(async (id) => {
+        await assertPostgresProductMediaUnreferenced(id);
+        await storage.softDelete(id);
+      }));
+    } catch {
+      // Cleanup is best-effort; retain the original product request outcome.
+    }
+  };
   try {
     const files = (req.files as Express.Multer.File[]) || [];
-    logger.info('🔥 Incoming headers:', req.headers);
-    logger.info('🔥 Incoming body:', req.body);
-    logger.info('🔥 Incoming files count:', files.length);
-
-    const {
-      name,
-      description,
-      category,
-      price,
-      pricePerUnit,
-      mrp,
-      stock,
-      weight,
-      tags,
-    } = req.body;
-
-    // Validate required fields FIRST (before file processing)
-    if (!name || !price || !category || stock === undefined) {
-      return res.status(400).json({ 
-        message: 'Missing required fields',
-        required: ['name', 'price', 'category', 'stock']
-      });
+    const validation = validateProductWrite(req.body || {}, "create");
+    if ("errors" in validation) {
+      return res.status(400).json({ success: false, message: "Invalid product data", errors: validation.errors });
     }
+    const values = validation.values;
+    const name = values.name as string;
+    const description = values.description as string;
 
-    const parseNumberField = (value: any): number | undefined => {
-      if (value === undefined || value === null) return undefined;
-      if (typeof value === "string" && value.trim() === "") return undefined;
-      const n = Number(value);
-      return Number.isFinite(n) ? n : NaN;
-    };
-
-    // Basic validation
     const filtered = files.filter(f => f && (f.size ?? 0) > 0 && /^image\/(jpeg|png|webp|avif)$/.test((f.mimetype ?? '')));
-    logger.info('🔥 Valid files after filter (size>0 & image mimetype):', filtered.map(f=>({name:f.originalname,size:f.size,mime:f.mimetype})));
 
     if (filtered.length === 0) {
       return res.status(400).json({ message: 'No valid images uploaded (empty or invalid mimetype)' });
     }
 
-    const parsedPrice = parseNumberField(price);
-    if (parsedPrice === undefined) {
-      return res.status(400).json({ message: "Price is required" });
-    }
-    if (Number.isNaN(parsedPrice)) {
-      return res.status(400).json({ message: "Invalid price" });
-    }
-
-    const parsedPricePerUnit = parseNumberField(pricePerUnit);
-    if (parsedPricePerUnit !== undefined) {
-      if (Number.isNaN(parsedPricePerUnit)) {
-        return res.status(400).json({ message: "Invalid price per unit" });
-      }
-      if (parsedPricePerUnit > parsedPrice) {
-        return res.status(400).json({ message: "Price per unit cannot exceed base price" });
-      }
-    }
-
-    const parsedStock = parseNumberField(stock);
-    if (parsedStock === undefined) {
-      return res.status(400).json({ message: "Stock quantity is required" });
-    }
-    if (Number.isNaN(parsedStock)) {
-      return res.status(400).json({ message: "Invalid stock quantity" });
-    }
-
-    const parsedMrp = parseNumberField(mrp);
-    if (parsedMrp !== undefined && Number.isNaN(parsedMrp)) {
-      return res.status(400).json({ message: "Invalid MRP" });
-    }
-
-    const parsedWeight = parseNumberField(weight);
-    if (parsedWeight !== undefined && Number.isNaN(parsedWeight)) {
-      return res.status(400).json({ message: "Invalid weight" });
-    }
-
-    // Upload via MediaImageService (production) / bypass in tests
+    // Upload via PostgreSQL media storage / bypass in tests
     const buffers = filtered
       .filter((f) => f.buffer && f.buffer.length > 0)
       .map((f) => f.buffer);
@@ -379,36 +322,52 @@ export const createProduct = async (
         },
       }));
     } else {
-      let uploadedImages: ProductImage[] = [];
       try {
-        uploadedImages = await mediaService.uploadBuffersWithVariants(buffers, { folder: 'products' });
+        const user = (req as AuthRequest).user;
+        if (!user?._id) return res.status(401).json({ message: 'Admin authentication required for image storage' });
+        const storage = new MediaStorageService(new PostgresMediaRepository(getPostgresPool()));
+        const persisted: any[] = [];
+        for (const file of filtered.slice(0, 5)) {
+          const processed = await validateAndProcessProductImage(file.buffer, file.mimetype);
+          if (!processed.valid || !processed.processedBuffer) {
+            await cleanupUnattachedMedia();
+            return res.status(422).json({ message: 'Product image does not meet image standards', errors: processed.errors });
+          }
+          const media = await storage.store({
+            bytes: processed.processedBuffer,
+            originalFilename: file.originalname || 'product.webp',
+            claimedMimeType: 'image/webp',
+            purpose: 'product_image',
+            ownerType: 'admin',
+            ownerId: String(user._id),
+          });
+          const imageUrl = `/api/media/${media.media.id}`;
+          if (!media.duplicate) newlyStoredMediaIds.push(media.media.id);
+          persisted.push({
+            mediaId: media.media.id,
+            publicId: media.media.id,
+            variants: { micro: imageUrl, thumb: imageUrl, small: imageUrl, medium: imageUrl, large: imageUrl, original: imageUrl },
+            formats: { webp: imageUrl },
+            metadata: { width: processed.width, height: processed.height, aspectRatio: processed.width && processed.height ? processed.width / processed.height : undefined },
+          });
+        }
+        imageDocs = persisted;
       } catch (err: any) {
-        logger.error('❌ Media upload failed:', err);
-        return res.status(500).json({ message: 'Cloudinary upload failed', error: err?.message ?? String(err) });
+        await cleanupUnattachedMedia();
+        logger.error('❌ PostgreSQL media upload failed:', err);
+        return res.status(503).json({ message: 'PostgreSQL image storage failed' });
       }
-
-      imageDocs = uploadedImages.map((img) => ({
-        publicId: img.publicId,
-        variants: img.variants,
-        formats: img.formats,
-        metadata: img.metadata,
-      }));
     }
 
     const product = new Product({
-      name,
-      description,
-      category,
-      price: parsedPrice,
-      pricePerUnit: parsedPricePerUnit !== undefined ? parsedPricePerUnit : parsedPrice,
-      mrp: parsedMrp,
-      stock: parsedStock,
-      weight: parsedWeight,
-      tags,
+      ...values,
+      pricePerUnit: values.pricePerUnit ?? values.price,
+      tags: values.tags ?? [],
       images: imageDocs,
     });
 
     const saved = await product.save();
+    productPersisted = true;
 
     // Auto-translate product name and description to all languages
     try {
@@ -433,7 +392,12 @@ export const createProduct = async (
       product: normalized,
     });
   } catch (error: any) {
+    if (!productPersisted) await cleanupUnattachedMedia();
     logger.error("CREATE PRODUCT ERROR:", error);
+
+    if (isProductSkuConflict(error)) {
+      return res.status(409).json({ success: false, message: "SKU already exists", field: "sku" });
+    }
 
     if (error?.name === "ValidationError" && error?.errors) {
       const fieldErrors: Record<string, string> = {};
@@ -461,13 +425,7 @@ export const updateProduct = async (
 ): Promise<Response | void> => {
   try {
     const { id } = req.params;
-    const { images, name, description, ...updateData } = req.body;
-
-    logger.info('🔍 [UpdateProduct] Request received:', {
-      productId: id,
-      imagesCount: (images || []).length,
-      hasImages: !!(images && images.length > 0)
-    });
+    const input = req.body || {};
 
     // Validate ID using mongoose.isValidObjectId
     const mongoose = require("mongoose");
@@ -475,37 +433,81 @@ export const updateProduct = async (
       return res.status(404).json({ message: "Product not found" });
     }
 
-    // Prepare update data
-    const updateFields: any = { ...updateData };
-    if (name !== undefined) updateFields.name = name;
-    if (description !== undefined) updateFields.description = description;
-    if (images !== undefined) {
-      updateFields.images = images;
+    const validation = validateProductWrite(input, "update");
+    if ("errors" in validation) {
+      return res.status(400).json({ message: "Invalid product data", errors: validation.errors });
+    }
+    const updateFields: Record<string, unknown> = { ...validation.values };
+    if (input.price !== undefined || input.pricePerUnit !== undefined) {
+      const current = await Product.findOne({ _id: id, deletedAt: null }).select("price pricePerUnit").lean();
+      if (!current) return res.status(404).json({ message: "Product not found" });
+      const nextPrice = validation.values.price ?? current.price;
+      const nextPricePerUnit = validation.values.pricePerUnit ?? current.pricePerUnit ?? nextPrice;
+      if (!isValidProductPricePair(nextPrice, nextPricePerUnit)) {
+        return res.status(400).json({ message: "Price per unit must be greater than zero and cannot exceed base price" });
+      }
+    }
+    if (input.images !== undefined) {
+      if (!Array.isArray(input.images)) return res.status(400).json({ message: "Images must be an array" });
+      updateFields.images = input.images;
     }
 
-    // Convert numeric fields
-    if (updateFields.price) updateFields.price = Number(updateFields.price);
-    if (updateFields.pricePerUnit) updateFields.pricePerUnit = Number(updateFields.pricePerUnit);
-    if (updateFields.stock) updateFields.stock = Number(updateFields.stock);
-    if (updateFields.mrp) updateFields.mrp = Number(updateFields.mrp);
-    if (updateFields.weight) updateFields.weight = Number(updateFields.weight);
+    const hasStockUpdate = Object.prototype.hasOwnProperty.call(req.body, "stock");
+    const stockUpdate = hasStockUpdate ? parseProductStock(req.body.stock) : undefined;
+    if (hasStockUpdate && stockUpdate === undefined) {
+      return res.status(400).json({ message: "Stock must be a finite, non-negative number" });
+    }
+    if (hasStockUpdate) updateFields.stock = stockUpdate;
 
-    const product = await Product.findOneAndUpdate(
-      { _id: id, ...SELLABLE_PRODUCT_FILTER },
-      updateFields,
-      {
-        new: true,
-        runValidators: true,
-      }
+    const update: Record<string, unknown> = { $set: updateFields };
+    if (validation.unsetSku) update.$unset = { sku: "" };
+
+    const beforeUpdate = await Product.findOne({ _id: id, deletedAt: null });
+    if (!beforeUpdate) return res.status(404).json({ message: "Product not found" });
+
+    const updateResult = await updateProductWithStockGuard(
+      Product,
+      { _id: id, deletedAt: null },
+      update,
+      stockUpdate
     );
 
-    if (!product) {
+    if (updateResult.kind === "below-reserved") {
+      return res.status(409).json({ message: "Stock cannot be lower than reserved stock" });
+    }
+    if (updateResult.kind === "not-found") {
       logger.info('❌ [UpdateProduct] Product not found:', id);
       return res.status(404).json({ message: "Product not found" });
     }
+    const product = updateResult.product;
+
+    if (stockUpdate !== undefined) {
+      const availableStock = Math.max(0, Number(product.stock || 0) - Number(product.reservedStock || 0));
+      try {
+        await stockMonitorService.evaluateStockLevel(String(product._id), availableStock);
+      } catch (monitorError: any) {
+        logger.warn('[UpdateProduct] Low-stock monitoring failed (non-blocking)', {
+          productId: String(product._id),
+          error: monitorError?.message || String(monitorError),
+        });
+      }
+    }
+
+    const previousSnapshot = versionService.extractSnapshot(beforeUpdate);
+    const currentSnapshot = versionService.extractSnapshot(product);
+    const changedFields = versionService.calculateDiff(previousSnapshot, currentSnapshot);
+    if (changedFields.length > 0 && req.user?._id) {
+      await versionService.createVersion(
+        String(product._id),
+        currentSnapshot,
+        changedFields,
+        'update',
+        String(req.user._id)
+      );
+    }
 
     // Re-translate if name or description changed
-    if (name !== undefined || description !== undefined) {
+    if (input.name !== undefined || input.description !== undefined) {
       try {
         const { nameTranslations, descriptionTranslations } = await translateProduct(
           product.name,
@@ -529,6 +531,7 @@ export const updateProduct = async (
     logger.info('📝 [UpdateProduct] Search indexing disabled');
 
     await invalidateCache.product(id);
+    await invalidateCache.products();
 
     res.json({
       message: "Product updated successfully",
@@ -536,7 +539,13 @@ export const updateProduct = async (
     });
   } catch (error) {
     logger.error("❌ [UpdateProduct] Error:", error);
+    if (isProductSkuConflict(error)) {
+      return res.status(409).json({ message: "SKU already exists", field: "sku" });
+    }
     const err = error as any;
+    if (err?.name === "ValidationError") {
+      return res.status(400).json({ message: "Product validation failed" });
+    }
     res.status(500).json({ message: "Server error", error: err?.message || String(err) });
   }
 };
@@ -557,7 +566,7 @@ export const deleteProduct = async (
     }
 
     const product = await Product.findOneAndUpdate(
-      { _id: id, ...SELLABLE_PRODUCT_FILTER },
+      { _id: id, deletedAt: null },
       { $set: { isSellable: false, isActive: false, deletedAt: new Date() } },
       { new: true }
     );
@@ -576,6 +585,7 @@ export const deleteProduct = async (
     logger.info('🗑️ [DeleteProduct] Search indexing disabled');
 
     await invalidateCache.product(id);
+    await invalidateCache.products();
 
     res.json({
       message: "Product deleted successfully",

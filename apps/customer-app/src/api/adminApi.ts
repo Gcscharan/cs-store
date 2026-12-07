@@ -210,8 +210,12 @@ export const adminApi = baseApi.injectEndpoints({
     }),
 
     // Analytics
-    getAnalytics: builder.query({
-      query: () => ({ url: '/admin/analytics', method: 'GET' }),
+    getAnalytics: builder.query<any, { period?: 'day' | 'week' | 'month' | 'last30'; from?: string; to?: string } | undefined>({
+      query: (arg) => ({
+        url: '/admin/analytics',
+        method: 'GET',
+        params: arg ?? { period: 'month' },
+      }),
     }),
 
     // Admin Ops

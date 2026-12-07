@@ -42,7 +42,16 @@ jest.mock('../../../events/order.events', () => ({
 
 jest.mock('../../../orders/services/inventoryReservationService', () => ({
   inventoryReservationService: {
-    reserveForOrder: jest.fn().mockResolvedValue(undefined),
+    reserveForOrder: jest.fn(async ({ items, session }: any) => {
+      const { Product } = require('../../../../models/Product');
+      for (const item of items) {
+        await Product.updateOne(
+          { _id: item.productId },
+          { $inc: { reservedStock: item.qty } },
+          { session }
+        );
+      }
+    }),
   },
 }));
 
@@ -343,6 +352,9 @@ describe('Stock Monitoring Integration with Order Placement', () => {
         mockProductId.toString(),
         expectedStockAfterOrder
       );
+      const product = await Product.findById(mockProductId).lean();
+      expect(product?.stock).toBe(initialStock);
+      expect(product?.reservedStock).toBe(orderQuantity);
     });
   });
 });

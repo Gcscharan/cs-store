@@ -49,6 +49,35 @@ export const ALERT_THRESHOLDS = {
  */
 export class AlertRules {
   /**
+   * Check the queue subsystem's own health (including Redis connectivity).
+   */
+  static async checkQueueSystemHealth(): Promise<Alert | null> {
+    try {
+      const health = await queueManager.healthCheck();
+
+      if (health.status !== 'unhealthy') return null;
+
+      return {
+        severity: AlertSeverity.CRITICAL,
+        title: 'Queue System Unhealthy',
+        message: health.redis.error
+          ? `Queue system health check failed: ${health.redis.error}`
+          : 'Queue system health check failed.',
+        timestamp: new Date(),
+        metadata: { redisConnected: health.redis.connected },
+      };
+    } catch (error: any) {
+      logger.error('[AlertRules] Failed to check queue system health:', error.message);
+      return {
+        severity: AlertSeverity.CRITICAL,
+        title: 'Queue System Unhealthy',
+        message: `Queue system health check failed: ${error.message}`,
+        timestamp: new Date(),
+      };
+    }
+  }
+
+  /**
    * Check queue depth
    */
   static async checkQueueDepth(): Promise<Alert | null> {
@@ -209,6 +238,7 @@ export class AlertRules {
     const alerts: Alert[] = [];
     
     const checks = [
+      this.checkQueueSystemHealth(),
       this.checkQueueDepth(),
       this.checkSuccessRate(),
       this.checkActiveWorkers(),

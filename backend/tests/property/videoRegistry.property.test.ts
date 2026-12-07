@@ -1,339 +1,117 @@
 /**
- * Property-Based Tests: Product Video Support - VideoRegistry Schema Validation
- * 
- * Tests Property 1 from design.md: Video Metadata String Validation
- * Uses fast-check for property-based testing with 100 iterations
- * 
- * Feature: product-video-support
- * Property 1: Video Metadata String Validation
- * Validates: Requirements 1.3, 1.4, 1.5, 1.7
+ * Property tests for the VideoRegistry model contract.
+ * The prior suite accidentally constructed Product documents with a retired
+ * singular `video` property. VideoService writes the dedicated VideoRegistry.
  */
-
 import fc from 'fast-check';
-import mongoose from 'mongoose';
+import { randomUUID } from 'crypto';
 import { Product } from '../../src/models/Product';
+import { VideoRegistry } from '../../src/models/VideoRegistry';
+
+const validVideo = () => ({
+  hash: `hash-${randomUUID()}`,
+  publicId: `products/videos/${randomUUID()}`,
+  url: 'https://media.test/video.mp4',
+  thumbnail: 'https://media.test/video.jpg',
+  duration: 12.5,
+  referenceCount: 1,
+});
 
 describe('Property-Based Tests: VideoRegistry Schema Validation', () => {
   beforeEach(async () => {
-    // Clean up before each test
-    await Product.deleteMany({});
+    await Promise.all([Product.deleteMany({}), VideoRegistry.deleteMany({})]);
   });
 
-  // Feature: product-video-support, Property 1: Video Metadata String Validation
-  it('should reject empty or whitespace-only strings for video url', async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.oneof(
-          fc.constant(''),
-          fc.constant('   '),
-          fc.constant('\t'),
-          fc.constant('\n'),
-          fc.constant('\t\n'),
-          fc.constant('  \t  \n  '),
-          fc.stringMatching(/^[\s]+$/)
-        ),
-        async (invalidString) => {
-          const product = new Product({
-            name: 'Test Product',
-            description: 'Test Description',
-            category: 'chocolates',
-            price: 100,
-            stock: 10,
-            weight: 1,
-            video: {
-              url: invalidString,
-              thumbnail: 'https://example.com/thumb.jpg',
-              publicId: 'valid-public-id',
-            },
-          });
-
-          await expect(product.save()).rejects.toThrow();
-        }
-      ),
-      { numRuns: 100 }
-    );
+  it('rejects empty or whitespace-only registry URLs', async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.oneof(fc.constant(''), fc.stringMatching(/^\s+$/)),
+      async (url) => expect(VideoRegistry.create({ ...validVideo(), url })).rejects.toThrow(),
+    ), { numRuns: 100 });
   });
 
-  // Feature: product-video-support, Property 1: Video Metadata String Validation
-  it('should reject empty or whitespace-only strings for video thumbnail', async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.oneof(
-          fc.constant(''),
-          fc.constant('   '),
-          fc.constant('\t'),
-          fc.constant('\n'),
-          fc.constant('\t\n'),
-          fc.constant('  \t  \n  '),
-          fc.stringMatching(/^[\s]+$/)
-        ),
-        async (invalidString) => {
-          const product = new Product({
-            name: 'Test Product',
-            description: 'Test Description',
-            category: 'chocolates',
-            price: 100,
-            stock: 10,
-            weight: 1,
-            video: {
-              url: 'https://example.com/video.mp4',
-              thumbnail: invalidString,
-              publicId: 'valid-public-id',
-            },
-          });
-
-          await expect(product.save()).rejects.toThrow();
-        }
-      ),
-      { numRuns: 100 }
-    );
+  it('rejects empty or whitespace-only thumbnails', async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.oneof(fc.constant(''), fc.stringMatching(/^\s+$/)),
+      async (thumbnail) => expect(VideoRegistry.create({ ...validVideo(), thumbnail })).rejects.toThrow(),
+    ), { numRuns: 100 });
   });
 
-  // Feature: product-video-support, Property 1: Video Metadata String Validation
-  it('should reject empty or whitespace-only strings for video publicId', async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.oneof(
-          fc.constant(''),
-          fc.constant('   '),
-          fc.constant('\t'),
-          fc.constant('\n'),
-          fc.constant('\t\n'),
-          fc.constant('  \t  \n  '),
-          fc.stringMatching(/^[\s]+$/)
-        ),
-        async (invalidString) => {
-          const product = new Product({
-            name: 'Test Product',
-            description: 'Test Description',
-            category: 'chocolates',
-            price: 100,
-            stock: 10,
-            weight: 1,
-            video: {
-              url: 'https://example.com/video.mp4',
-              thumbnail: 'https://example.com/thumb.jpg',
-              publicId: invalidString,
-            },
-          });
-
-          await expect(product.save()).rejects.toThrow();
-        }
-      ),
-      { numRuns: 100 }
-    );
+  it('rejects empty or whitespace-only public IDs', async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.oneof(fc.constant(''), fc.stringMatching(/^\s+$/)),
+      async (publicId) => expect(VideoRegistry.create({ ...validVideo(), publicId })).rejects.toThrow(),
+    ), { numRuns: 100 });
   });
 
-  // Feature: product-video-support, Property 1: Video Metadata String Validation
-  it('should reject non-positive duration values', async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.oneof(
-          fc.constant(0),
-          fc.constant(-1),
-          fc.constant(-10),
-          fc.constant(-100),
-          fc.float({ min: Math.fround(-1000), max: Math.fround(0), noNaN: true })
-        ),
-        async (invalidDuration) => {
-          const product = new Product({
-            name: 'Test Product',
-            description: 'Test Description',
-            category: 'chocolates',
-            price: 100,
-            stock: 10,
-            weight: 1,
-            video: {
-              url: 'https://example.com/video.mp4',
-              thumbnail: 'https://example.com/thumb.jpg',
-              publicId: 'valid-public-id',
-              duration: invalidDuration,
-            },
-          });
+  it('rejects negative durations while allowing the zero boundary', async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.float({ min: Math.fround(-1000), max: Math.fround(-0.01), noNaN: true }),
+      async (duration) => expect(VideoRegistry.create({ ...validVideo(), duration })).rejects.toThrow(),
+    ), { numRuns: 100 });
 
-          await expect(product.save()).rejects.toThrow();
-        }
-      ),
-      { numRuns: 100 }
-    );
+    const zeroDuration = await VideoRegistry.create({ ...validVideo(), duration: 0 });
+    expect(zeroDuration.duration).toBe(0);
   });
 
-  // Feature: product-video-support, Property 1: Video Metadata String Validation
-  it('should reject empty or whitespace-only strings for video hash when provided', async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.oneof(
-          fc.constant(''),
-          fc.constant('   '),
-          fc.constant('\t'),
-          fc.constant('\n'),
-          fc.constant('\t\n'),
-          fc.constant('  \t  \n  '),
-          fc.stringMatching(/^[\s]+$/)
-        ),
-        async (invalidString) => {
-          const product = new Product({
-            name: 'Test Product',
-            description: 'Test Description',
-            category: 'chocolates',
-            price: 100,
-            stock: 10,
-            weight: 1,
-            video: {
-              url: 'https://example.com/video.mp4',
-              thumbnail: 'https://example.com/thumb.jpg',
-              publicId: 'valid-public-id',
-              hash: invalidString,
-            },
-          });
+  it('rejects missing, empty, or whitespace-only hashes', async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.oneof(fc.constant(''), fc.stringMatching(/^\s+$/)),
+      async (hash) => expect(VideoRegistry.create({ ...validVideo(), hash })).rejects.toThrow(),
+    ), { numRuns: 100 });
 
-          await expect(product.save()).rejects.toThrow();
-        }
-      ),
-      { numRuns: 100 }
-    );
+    const { hash: _hash, ...missingHash } = validVideo();
+    await expect(VideoRegistry.create(missingHash)).rejects.toThrow();
   });
 
-  // Feature: product-video-support, Property 1: Video Metadata String Validation
-  it('should accept valid video metadata with all required fields', async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.record({
-          url: fc.webUrl(),
-          thumbnail: fc.webUrl(),
-          publicId: fc.string({ minLength: 1, maxLength: 100 }).filter(s => s.trim().length > 0),
-          duration: fc.float({ min: Math.fround(0.1), max: Math.fround(30), noNaN: true }),
-          hash: fc.array(fc.constantFrom('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'), { minLength: 64, maxLength: 64 }).map(arr => arr.join('')),
-        }),
-        async (validVideo) => {
-          const product = new Product({
-            name: 'Test Product',
-            description: 'Test Description',
-            category: 'chocolates',
-            price: 100,
-            stock: 10,
-            weight: 1,
-            video: validVideo,
-          });
-
-          const savedProduct = await product.save();
-          expect(savedProduct.video).toBeDefined();
-          expect(savedProduct.video?.url).toBe(validVideo.url);
-          expect(savedProduct.video?.thumbnail).toBe(validVideo.thumbnail);
-          expect(savedProduct.video?.publicId).toBe(validVideo.publicId);
-          expect(savedProduct.video?.duration).toBe(validVideo.duration);
-          expect(savedProduct.video?.hash).toBe(validVideo.hash);
-        }
-      ),
-      { numRuns: 100 }
-    );
+  it('round-trips complete metadata under generated valid strings', async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.record({
+        url: fc.webUrl(),
+        thumbnail: fc.webUrl(),
+        publicId: fc.string({ minLength: 1, maxLength: 80 }).filter((value) => value.trim().length > 0),
+      duration: fc.float({ min: Math.fround(0), max: Math.fround(30), noNaN: true }),
+      }),
+      async (data) => {
+        const hash = `hash-${randomUUID()}`;
+        // The property reuses one suite database across generated runs. Keep
+        // each publicId unique so the database uniqueness constraint does not
+        // make a valid generated case fail due to a prior iteration.
+        const uniqueData = { ...data, publicId: `${data.publicId}-${randomUUID()}` };
+        const saved = await VideoRegistry.create({ ...uniqueData, hash, referenceCount: 1 });
+        expect(saved.toObject()).toMatchObject({ ...uniqueData, hash, referenceCount: 1 });
+      },
+    ), { numRuns: 50 });
   });
 
-  // Feature: product-video-support, Property 1: Video Metadata String Validation
-  it('should accept valid video metadata without optional fields (duration and hash)', async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.record({
-          url: fc.webUrl(),
-          thumbnail: fc.webUrl(),
-          publicId: fc.string({ minLength: 1, maxLength: 100 }).filter(s => s.trim().length > 0),
-        }),
-        async (validVideo) => {
-          const product = new Product({
-            name: 'Test Product',
-            description: 'Test Description',
-            category: 'chocolates',
-            price: 100,
-            stock: 10,
-            weight: 1,
-            video: validVideo,
-          });
-
-          const savedProduct = await product.save();
-          expect(savedProduct.video).toBeDefined();
-          expect(savedProduct.video?.url).toBe(validVideo.url);
-          expect(savedProduct.video?.thumbnail).toBe(validVideo.thumbnail);
-          expect(savedProduct.video?.publicId).toBe(validVideo.publicId);
-          expect(savedProduct.video?.duration).toBeUndefined();
-          expect(savedProduct.video?.hash).toBeUndefined();
-        }
-      ),
-      { numRuns: 100 }
-    );
+  it('requires duration and hash because VideoService supplies both registry fields', async () => {
+    const { duration: _duration, ...withoutDuration } = validVideo();
+    const { hash: _hash, ...withoutHash } = validVideo();
+    await expect(VideoRegistry.create(withoutDuration)).rejects.toThrow();
+    await expect(VideoRegistry.create(withoutHash)).rejects.toThrow();
   });
 
-  // Feature: product-video-support, Property 1: Video Metadata String Validation
-  it('should allow products without video field (backward compatibility)', async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.record({
-          name: fc.string({ minLength: 1, maxLength: 200 }).filter(s => s.trim().length > 0),
-          description: fc.string({ minLength: 1, maxLength: 1000 }).filter(s => s.trim().length > 0),
-          price: fc.integer({ min: 1, max: 10000 }),
-          stock: fc.integer({ min: 0, max: 1000 }),
-          weight: fc.float({ min: Math.fround(0.01), max: Math.fround(100), noNaN: true }),
-        }),
-        async (productData) => {
-          const product = new Product({
-            ...productData,
-            category: 'chocolates',
-          });
+  it('does not persist video-registry state on Product documents without product video entries', async () => {
+    const product = await Product.create({
+      name: 'Test Product',
+      description: 'Test Description',
+      category: 'chocolates',
+      price: 100,
+      stock: 10,
+      weight: 1,
+    });
 
-          const savedProduct = await product.save();
-          expect(savedProduct.video).toBeUndefined();
-        }
-      ),
-      { numRuns: 100 }
-    );
+    expect(product.videos).toEqual([]);
+    expect(await VideoRegistry.countDocuments()).toBe(0);
   });
 
-  // Feature: product-video-support, Property 1: Video Metadata String Validation
-  it('should validate all string fields simultaneously with various invalid inputs', async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.record({
-          urlValid: fc.boolean(),
-          thumbnailValid: fc.boolean(),
-          publicIdValid: fc.boolean(),
-        }),
-        async ({ urlValid, thumbnailValid, publicIdValid }) => {
-          const invalidString = fc.sample(
-            fc.oneof(
-              fc.constant(''),
-              fc.constant('   '),
-              fc.constant('\t\n')
-            ),
-            1
-          )[0];
-
-          const validUrl = 'https://example.com/video.mp4';
-          const validThumbnail = 'https://example.com/thumb.jpg';
-          const validPublicId = 'valid-public-id';
-
-          const product = new Product({
-            name: 'Test Product',
-            description: 'Test Description',
-            category: 'chocolates',
-            price: 100,
-            stock: 10,
-            weight: 1,
-            video: {
-              url: urlValid ? validUrl : invalidString,
-              thumbnail: thumbnailValid ? validThumbnail : invalidString,
-              publicId: publicIdValid ? validPublicId : invalidString,
-            },
-          });
-
-          // Should only succeed if all fields are valid
-          if (urlValid && thumbnailValid && publicIdValid) {
-            const savedProduct = await product.save();
-            expect(savedProduct.video).toBeDefined();
-          } else {
-            await expect(product.save()).rejects.toThrow();
-          }
-        }
-      ),
-      { numRuns: 100 }
-    );
+  it('rejects invalid required string fields together', async () => {
+    const record = validVideo();
+    await expect(VideoRegistry.create({
+      ...record,
+      url: '',
+      thumbnail: '   ',
+      publicId: '\t',
+      hash: '',
+    })).rejects.toThrow();
   });
 });

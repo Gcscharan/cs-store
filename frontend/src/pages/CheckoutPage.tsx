@@ -10,15 +10,15 @@ import {
   formatPrice,
   formatDeliveryFee,
 } from "../utils/priceCalculator";
-import {
-  calculateDeliveryFee,
-} from "@vyaparsetu-platform/shared-utils";
 import toast from "react-hot-toast";
 import { CreditCard, Landmark, MapPin, Shield, Wallet, ArrowLeft } from "lucide-react";
 import {
   useClearCartMutation,
   useGetAddressesQuery,
+  useGetDeliveryQuoteQuery,
+  useGetSmartCouponsQuery,
   useSetDefaultAddressMutation,
+  useValidateCouponMutation,
 } from "../store/api";
 import { createRazorpayOrder, openRazorpayCheckout } from "../utils/razorpay";
 import type { PaymentFailurePayload } from "../utils/razorpayHandler";
@@ -42,6 +42,7 @@ import { CheckoutPageSkeleton } from "../components/PageSkeletons";
 import { useCartPersistence } from "../hooks/useCartPersistence";
 import { reportError } from "../utils/sentry";
 import { useLanguage } from "../contexts/LanguageContext";
+import { getAddressId } from "../utils/addressSelection";
 
 const PaymentOption = (props: {
   value: string;
@@ -108,6 +109,11 @@ const CheckoutPage = () => {
   const [isVerifyingUpi, setIsVerifyingUpi] = useState(false);
   const [upiVerificationError, setUpiVerificationError] = useState<string | null>(null);
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
+  const [couponInput, setCouponInput] = useState("");
+  const [appliedCouponCode, setAppliedCouponCode] = useState("");
+  const [couponMessage, setCouponMessage] = useState<string | null>(null);
+  const [couponMessageKind, setCouponMessageKind] = useState<"success" | "error">("success");
+  const [validateCoupon, { isLoading: isValidatingCoupon }] = useValidateCouponMutation();
   const [razorpayAttempt, setRazorpayAttempt] = useState(1);
   const [isRazorpayPolling, setIsRazorpayPolling] = useState(false);
 
@@ -551,7 +557,11 @@ const CheckoutPage = () => {
       }
 
       if (!canAttemptCheckout) {
-        toast.error("Please select a valid delivery address");
+        toast.error(
+          currentAddressId && !hasCurrentDeliveryQuote
+            ? "Delivery quote unavailable. Retry the quote before placing your order."
+            : "Please select a valid delivery address"
+        );
         return;
       }
 
@@ -594,7 +604,12 @@ const CheckoutPage = () => {
           "Content-Type": "application/json",
           "Idempotency-Key": orderCreateIdempotencyKey,
         },
-        body: JSON.stringify({ paymentMethod: "razorpay", idempotencyKey: orderCreateIdempotencyKey }),
+        body: JSON.stringify({
+          paymentMethod: "razorpay",
+          idempotencyKey: orderCreateIdempotencyKey,
+          addressId: currentAddressId,
+          ...(appliedCouponCode ? { couponCode: appliedCouponCode } : {}),
+        }),
       });
 
       const orderData = await orderRes.json().catch(() => ({} as any));
@@ -702,9 +717,7 @@ const CheckoutPage = () => {
 
     // Find the default address using defaultAddressId
     if (defaultAddressId && addresses.length > 0) {
-      const defaultAddr = addresses.find((addr: any) => 
-        (addr._id === defaultAddressId || addr.id === defaultAddressId)
-      );
+      const defaultAddr = addresses.find((addr: any) => getAddressId(addr) === String(defaultAddressId));
       if (defaultAddr) {
         return defaultAddr;
       }
@@ -716,8 +729,22 @@ const CheckoutPage = () => {
   }, [addressesData]);
 
   const currentAddressId = React.useMemo(() => {
-    return String((userAddress as any)?._id || (userAddress as any)?.id || "").trim();
+    return getAddressId(userAddress as any) || "";
   }, [userAddress]);
+
+  const {
+    currentData: deliveryQuote,
+    isFetching: isFetchingDeliveryQuote,
+    isError: hasDeliveryQuoteError,
+    refetch: refetchDeliveryQuote,
+  } = useGetDeliveryQuoteQuery(
+    { addressId: currentAddressId, couponCode: appliedCouponCode || undefined },
+    { skip: !currentAddressId || cart.items.length === 0 }
+  );
+
+  const hasCurrentDeliveryQuote = Boolean(
+    currentAddressId && deliveryQuote && !isFetchingDeliveryQuote && !hasDeliveryQuoteError
+  );
 
   function resetCheckoutPaymentFlow(args: { message: string }) {
     try {
@@ -770,17 +797,51 @@ const CheckoutPage = () => {
     }
   }
 
-  // Calculate delivery fee using the same logic as CartPage
-  const calculatedDeliveryFeeDetails = calculateDeliveryFee(
-    userAddress || undefined,
-    cart.total
-  );
+  // Use the backend quote so checkout uses the same road distance and fee as order creation.
+  const calculatedDeliveryFeeDetails = userAddress
+    ? deliveryQuote || { finalFee: 0, isFreeDelivery: false, requiresAddress: false }
+    : { finalFee: 0, isFreeDelivery: false, requiresAddress: true };
 
   // Use calculated delivery fee details for price calculation (same as CartPage)
   const priceBreakdown = calculatePriceBreakdown(
     cart.items,
     calculatedDeliveryFeeDetails
   );
+
+  const { data: suggestedCoupons = [] } = useGetSmartCouponsQuery(
+    { cartTotal: priceBreakdown.subtotalBeforeTax },
+    { skip: cart.items.length === 0 }
+  );
+
+  const applyCoupon = async (rawCode: string) => {
+    const code = String(rawCode || "").trim().toUpperCase();
+    if (!code) {
+      setCouponMessage("Enter a coupon code.");
+      setCouponMessageKind("error");
+      return;
+    }
+    try {
+      const result = await validateCoupon({ code, cartTotal: priceBreakdown.subtotalBeforeTax }).unwrap();
+      if (!result.valid) {
+        setCouponMessage(result.message || "Coupon is not valid for this cart.");
+        setCouponMessageKind("error");
+        return;
+      }
+      setCouponInput(code);
+      setAppliedCouponCode(code);
+      setCouponMessage("Coupon accepted. Confirmed savings will appear in the server quote.");
+      setCouponMessageKind("success");
+    } catch (error: any) {
+      setCouponMessage(error?.data?.message || "Coupon could not be validated.");
+      setCouponMessageKind("error");
+    }
+  };
+
+  const clearCoupon = () => {
+    setAppliedCouponCode("");
+    setCouponInput("");
+    setCouponMessage(null);
+  };
 
   const requiresAddress = calculatedDeliveryFeeDetails.requiresAddress;
 
@@ -803,7 +864,8 @@ const CheckoutPage = () => {
     !!String((userAddress as any).name || "").trim() &&
     !!String((userAddress as any).phone || "").trim() &&
     hasValidCoordinates &&
-    isPincodeServiceable === true;
+    isPincodeServiceable === true &&
+    hasCurrentDeliveryQuote;
 
   React.useEffect(() => {
     let cancelled = false;
@@ -876,6 +938,8 @@ const CheckoutPage = () => {
             "Address coordinates are missing. Please update your delivery address with complete location details.",
             { duration: 5000 }
           );
+        } else if (currentAddressId && !hasCurrentDeliveryQuote) {
+          toast.error("Delivery quote unavailable. Retry the quote before placing your order.");
         } else {
           toast.error("Please select a valid delivery address");
         }
@@ -918,7 +982,12 @@ const CheckoutPage = () => {
           "Content-Type": "application/json",
           "Idempotency-Key": orderCreateIdempotencyKey,
         },
-        body: JSON.stringify({ paymentMethod: "cod", idempotencyKey: orderCreateIdempotencyKey }),
+        body: JSON.stringify({
+          paymentMethod: "cod",
+          idempotencyKey: orderCreateIdempotencyKey,
+          addressId: currentAddressId,
+          ...(appliedCouponCode ? { couponCode: appliedCouponCode } : {}),
+        }),
       });
 
       const data = await response.json().catch(() => ({} as any));
@@ -1019,9 +1088,13 @@ const CheckoutPage = () => {
   const primaryActionLabel =
     isPlacingOrder || isRazorpayPolling
       ? t("checkout.processing")
+      : !hasCurrentDeliveryQuote
+        ? isFetchingDeliveryQuote
+          ? "Getting delivery quote…"
+          : "Delivery quote unavailable"
       : selectedPaymentMethod === "cod"
         ? t("checkout.placeOrder")
-        : `${t("checkout.pay")} ₹${priceBreakdown.total}`;
+        : `${t("checkout.pay")} ₹${deliveryQuote?.grandTotal ?? 0}`;
 
   // Loading skeletons — placed AFTER all hooks so hook order stays stable.
   if (isAuthenticated && isLoadingCart && cart.items.length === 0) {
@@ -1327,6 +1400,60 @@ const CheckoutPage = () => {
           <div className="lg:col-span-1">
             <div className="sticky top-8">
               <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6" data-testid="order-summary">
+                <section className="mb-5 rounded-lg border border-gray-200 p-4" aria-label="Coupon code">
+                  <h3 className="text-sm font-semibold text-gray-900">Offers and coupons</h3>
+                  <div className="mt-2 flex gap-2">
+                    <input
+                      value={couponInput}
+                      onChange={(event) => setCouponInput(event.target.value.toUpperCase())}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void applyCoupon(couponInput);
+                        }
+                      }}
+                      maxLength={64}
+                      aria-label="Coupon code"
+                      placeholder="Enter coupon code"
+                      disabled={isValidatingCoupon || Boolean(appliedCouponCode)}
+                      className="min-w-0 flex-1 rounded border border-gray-300 px-3 py-2 text-sm disabled:bg-gray-100"
+                    />
+                    {appliedCouponCode ? (
+                      <button type="button" onClick={clearCoupon} className="rounded border px-3 py-2 text-sm font-medium">
+                        Remove
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void applyCoupon(couponInput)}
+                        disabled={isValidatingCoupon || !couponInput.trim()}
+                        className="rounded bg-orange-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                      >
+                        {isValidatingCoupon ? "Checking…" : "Apply"}
+                      </button>
+                    )}
+                  </div>
+                  {couponMessage && (
+                    <p className={`mt-2 text-xs ${couponMessageKind === "success" ? "text-green-700" : "text-red-700"}`} role="status">
+                      {couponMessage}
+                    </p>
+                  )}
+                  {!appliedCouponCode && suggestedCoupons.length > 0 && (
+                    <ul className="mt-3 space-y-2">
+                      {suggestedCoupons.slice(0, 3).map((coupon) => (
+                        <li key={coupon._id} className="flex items-center justify-between gap-2 text-xs">
+                          <span className="min-w-0 truncate text-gray-700"><strong>{coupon.code}</strong> · {coupon.description}</span>
+                          <button
+                            type="button"
+                            onClick={() => { setCouponInput(coupon.code); void applyCoupon(coupon.code); }}
+                            disabled={isValidatingCoupon}
+                            className="shrink-0 font-semibold text-orange-700 disabled:opacity-50"
+                          >Apply</button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
                 <button
                   type="button"
                   onClick={() => {
@@ -1353,30 +1480,70 @@ const CheckoutPage = () => {
                   <div className="flex justify-between text-sm">
                     <span className="text-gray-900">{t("cart.subtotal")} ({priceBreakdown.itemCount} {t("cart.items")}):</span>
                     <span className="font-medium">
-                      {formatPrice(priceBreakdown.subtotalBeforeTax)}
+                      {hasCurrentDeliveryQuote && deliveryQuote
+                        ? formatPrice(deliveryQuote.subtotalBeforeTax)
+                        : "Available with delivery quote"}
                     </span>
                   </div>
                   <div className="flex justify-between text-sm">
                     <span className="text-gray-900">GST ({priceBreakdown.gstRate}%):</span>
                     <span className="font-medium text-gray-700">
-                      {formatPrice(priceBreakdown.gstAmount)}
+                      {hasCurrentDeliveryQuote && deliveryQuote
+                        ? formatPrice(deliveryQuote.gstAmount)
+                        : "Available with delivery quote"}
                     </span>
                   </div>
-                  {priceBreakdown.discount > 0 && (
+                  {hasCurrentDeliveryQuote && deliveryQuote && deliveryQuote.discount > 0 && (
                     <div className="flex justify-between text-sm">
                       <span className="text-gray-900">{t("product.off")}:</span>
                       <span className="font-medium text-green-600">
-                        - {formatPrice(priceBreakdown.discount)}
+                        - {formatPrice(deliveryQuote.discount)}
                       </span>
                     </div>
                   )}
                   {!requiresAddress ? (
-                    <div className="flex justify-between text-sm">
-                      <span className="text-gray-900">{t("checkout.delivery")}:</span>
-                      <span className="font-medium">
-                        {formatDeliveryFee(calculatedDeliveryFeeDetails)}
-                      </span>
-                    </div>
+                    <>
+                      <div className="flex justify-between text-sm">
+                        <span className="text-gray-900">{t("checkout.delivery")}:</span>
+                        <span className="font-medium">
+                          {isFetchingDeliveryQuote
+                            ? "Calculating..."
+                            : hasDeliveryQuoteError
+                              ? "Quote unavailable"
+                              : !deliveryQuote
+                                ? "Quote unavailable"
+                              : formatDeliveryFee(deliveryQuote)}
+                        </span>
+                      </div>
+                      {!hasCurrentDeliveryQuote && (
+                        <div className="text-right text-xs text-amber-800" role="status">
+                          {isFetchingDeliveryQuote ? (
+                            "Getting delivery quote…"
+                          ) : (
+                            <>
+                              Delivery quote unavailable.{" "}
+                              <button
+                                type="button"
+                                className="underline font-medium"
+                                onClick={() => void refetchDeliveryQuote()}
+                              >
+                                Retry
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
+                      {deliveryQuote && hasCurrentDeliveryQuote && (
+                        <div className="text-right text-xs text-gray-500">
+                          {deliveryQuote.distanceKm.toFixed(1)} km by road
+                        </div>
+                      )}
+                      {hasCurrentDeliveryQuote && deliveryQuote && deliveryQuote.qualifyingSubtotal < deliveryQuote.freeDeliveryThreshold && (
+                        <div className="text-right text-xs text-gray-500" role="status">
+                          Add {formatPrice(deliveryQuote.freeDeliveryThreshold - deliveryQuote.qualifyingSubtotal)} in qualifying products for free delivery.
+                        </div>
+                      )}
+                    </>
                   ) : (
                     <div className="text-sm text-amber-800">
                       {t("checkout.addAddressForDelivery")}
@@ -1385,7 +1552,11 @@ const CheckoutPage = () => {
                   <div className="border-t pt-4">
                     <div className="flex justify-between text-[20px] font-bold text-gray-900">
                       <span>{t("checkout.orderTotal")}</span>
-                      <span>{formatPrice(priceBreakdown.total)}</span>
+                      <span>
+                        {hasCurrentDeliveryQuote
+                          ? formatPrice(deliveryQuote!.grandTotal)
+                          : "Available after delivery quote"}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -1411,8 +1582,8 @@ const CheckoutPage = () => {
               toast.success("Default address updated");
               setShowLocationModal(false);
             } catch (error) {
-              console.error("Failed to update default address:", error);
               toast.error("Failed to update address");
+              throw error;
             }
           }}
           addresses={addressesData?.addresses || []}

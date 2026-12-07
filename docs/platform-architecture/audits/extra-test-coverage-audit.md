@@ -1,0 +1,52 @@
+# First-party test inventory and coverage gaps
+
+Static inventory only. No test command was run. Counts below are filename counts from `rg --files backend/tests backend/src frontend/tests frontend/src apps/customer-app/src | rg '(\.test\.|\.spec\.|__tests__/)' | rg -v '\.md$|\.bak$'`; they measure files, not assertions, passing tests, line coverage, or runtime reachability.
+
+## Inventory snapshot
+
+- **346** test/spec source files found in the selected first-party test roots: approximately 224 backend, 33 web frontend, and 90 mobile app files (the rg path counting includes nested backend roots and classifications are source-root approximations).
+- Backend has Jest scripts for unit, integration, property, security, chaos, API, contract, stress and generated suites. `test:ci` collects coverage; `ci` also runs static payment checks and socket-contract inventory.
+- Frontend has 11 Playwright E2E files under `frontend/tests/e2e` and 23 component/logic tests under `frontend/src/test/logic`; Playwright tests cover auth, checkout, delivery, notifications, crawl and API failures.
+- Mobile has concentrated React Native/Jest coverage for checkout/payment, delivery action/offline queues, route arrangement, sockets/sync, order state and selected screens/components. Property tests use `fast-check` in several critical stateful helpers.
+- This inventory does not establish that the suites run in CI, that they pass, or that production runtime uses the exact implementation exercised by a test.
+
+## Evidence of stronger areas
+
+| Area | Representative tests | What is meaningfully exercised |
+|---|---|---|
+| Backend order/payment lifecycle | `backend/tests/integration/fullOrderLifecycle.test.ts`, `cancellationRefund.test.ts`, `capturedNoStock.test.ts`, `paymentIntents.creation.test.ts`, `webhookCapture.idempotency.test.ts`, `backend/src/domains/payments/services/__tests__/atomicFinalization.test.ts`, `gatewayRace.test.ts` | Order/payment happy and compensation paths, webhook dedupe, atomic finalization and concurrent gateway creation; external provider behavior is mocked. |
+| Inventory/cart invariants | `backend/tests/property/inventoryReservations.property.test.ts`, `cartInvariants.property.test.ts`, `cartTotals.property.test.ts`, `backend/src/domains/operations/services/__tests__/orderFlowRace.test.ts` | Property/invariant reasoning, totals and selected concurrency behavior. Some model-level properties are simulations rather than direct production-service calls. |
+| Order state | `backend/tests/property/orderStateTransitions.property.test.ts`, `orderInvariants.test.ts`, `apps/customer-app/src/utils/__tests__/orderStateUtils.test.ts` | Transition guards and client state utility behavior. Backend/client parity still requires explicit shared contract assertions. |
+| Delivery/mobile resilience | `apps/customer-app/src/hooks/delivery/__tests__/useActionQueue.*`, `useRouteArrangement.*`, `DeliveryHomeTab.failureFlow.*`, `backend/tests/integration/deliveryLifecycleEarnings.test.ts`, `deliveryReassignment.test.ts` | Local action queue, route-ordering, delivery attempt and lifecycle cases. A passing local queue unit test cannot prove the screen actually replays queued server mutations. |
+| Auth/security/realtime | `backend/src/domains/identity/__tests__/auth.integration.test.ts`, `backend/tests/security/attack-simulation.test.ts`, `backend/tests/chaos/webhookDuplication.chaos.test.ts`, `apps/customer-app/src/services/__tests__/socketClient.admin.test.ts` | Selected auth, abuse, chaos and socket client behavior. Coverage is not a complete route-by-route authorization proof. |
+| Notifications/media/Postgres | `backend/tests/integration/notification/*`, `backend/src/domains/media/routes/__tests__/postgresMediaAuthorization.test.ts`, `backend/src/postgres/__tests__/migrate.test.ts` | Selected notification lifecycle and media authorization/migration behavior. Activation and deployed DB behavior remain outside static inventory. |
+
+## Critical coverage gaps and test-quality risks
+
+1. **Production delivery-fee equation is not directly represented by the apparent property test.** `backend/tests/property/deliveryFee.property.test.ts` defines its own local linear `calcFee` helper and checks generic invariants; it does not import `backend/src/utils/deliveryFeeCalculator.ts`. `backend/src/tests/deliveryFeeService.test.ts` exists, but its actual assertions need line-by-line review before claiming exact boundary coverage. The app has duplicated legacy formulas and different origins; no evidence in this inventory of a cross-client/server parity contract covering exact ₹2,000, 2km, 6km, cap, invalid coordinates, provider failure and boundary rounding.
+2. **Backend route optimization algorithms lack an obvious focused unit/property suite.** Mobile `routeAlgorithm.property.test.ts` and route arrangement tests exist, and integration `adminRoutes.cvrpRoutes.test.ts` exists, but the backend `cvrpRouteAssignmentService` has multiple algorithm paths and no direct filename-matched service test surfaced in the search. Tests should distinguish preview Google matrix clustering from legacy nearest-neighbor/2-opt and assignment persistence/concurrency.
+3. **API contract coverage is fragmented.** Backend scripts define OpenAPI/response/socket contract checks and tests include route registration/wiring. However the filename inventory does not show an end-to-end web/mobile request/response compatibility suite for each client adapter. Audits found response/payload mismatches (e.g., search response shape, mobile addressId, review response shape); these should become contract tests from captured production types/schema, not mocks that duplicate the wrong expected shape.
+4. **Search has limited first-party behavior coverage relative to parallel implementations.** Catalog products and routes have integration tests; the active Mongo fallback, semantic/hybrid endpoints, feature gates, sorting/rating behavior, indexing freshness, query limits and web/mobile response contract need focused tests. A disabled legacy Algolia stub should not count as active search coverage.
+5. **Support, account deletion, KYC, media legacy aliases and permission boundaries are not uniformly covered.** A support integration test and KYC review test exist, and PostgreSQL media authorization has tests, but tests need to verify every mounted alias, actor/ownership check, side-effect cleanup and partial-write behavior. Two deletion APIs and legacy Cloudinary routes deserve explicit parity/security tests.
+6. **Frontend test signal is uneven.** Web has component tests and Playwright workflows, but many Playwright specs are crawler/audit-oriented; source presence alone does not show assertions cover business outcomes. Specific API adapter contracts, optimistic update rollback, date-window reporting, export authentication, search result hydration, support error display and settings persistence need focused tests.
+7. **Mobile screen tests do not prove native lifecycle behavior.** Expo background task, location permissions, offline durable replay, push token refresh after auth, cold-start deep links and Android/iOS differences need device/emulator tests or contract-level harnesses. Some existing tests validate pure helpers or simulations rather than OS services and actual backend calls.
+8. **Test runners and fixtures have inconsistent assumptions.** Package scripts include many suites and manual/server-bound tests; some frontend E2E workflows require a live backend and fixed test actors. Confirm CI job selection, environment isolation, Mongo transaction replica-set configuration, cleanup and whether generated/chaos/stress tests are gated before using the total test count as confidence.
+
+## Suggested contract/property suite matrix
+
+| Priority | Target | Assertions to add |
+|---|---|---|
+| P0 | Delivery quote and order builder | Import the production calculator; exact boundary table at 0, 2, just-over-2, 6, just-over-6, ₹2,000 and cap; missing/zero/out-of-bounds coordinates; Google timeout and fallback; caller subtotal basis; cross-client estimate parity or explicit display-only contract. |
+| P0 | Order/address API adapters | Contract-test selected non-default address IDs, COD/UPI/Razorpay, coupon values, currency rounding and response serialization from web/mobile through mounted backend to persisted order. |
+| P0 | Delivery lifecycle | Test accept/reject ownership, accepted vs frozen handlers, server-arrival prerequisite, OTP issue/resend/verify, failure-attempt rollback, COD atomicity, offline replay reaching backend, route assignment races and duplicate route membership. |
+| P0 | Payment recovery | Expired-intent capture, stale attempt capture, stock conflict compensation, gateway ambiguous timeout after create-claim, retry/kill-switch authorization, dry-run audit behavior and ledger idempotency under concurrent webhook/poll/reconcile. |
+| P1 | Search contracts | Mounted response payload shape, web/mobile hydration, filter/sort/paging bounds, no-match vs provider failure, feature gates, semantic fallback and index update/delete consistency. |
+| P1 | Authorization | Table-driven route test for every mounted mutating/admin/internal endpoint: anonymous, wrong role, wrong resource owner, valid role; separately cover sockets and legacy aliases. |
+| P1 | Support/account/media | Ticket transitions and permissions; account deletion cleanup contract; upload purpose/MIME/size/authorization; media provider failures and object ownership. |
+| P1 | Notifications/jobs | Persistence-before-delivery, per-recipient retry, dedupe placement, multi-worker claims, token refresh, disabled provider behavior, scheduled registration and DLQ recovery. |
+| P2 | Finance/admin UX | Inclusive/exclusive date ranges, report totals, GST base/count parity, settings actually persisted, CSV auth, errors surfaced, loading and retry. |
+| P2 | Native mobile | Background task registration/restart, OS location/push permissions, deep-link cold start, offline replay and token registration after restored auth on iOS and Android. |
+
+## Limitations
+
+This report is a static filename/scope audit, not an execution report. No `npm test`, Jest, Playwright, simulator, database, queue, payment provider or network call was run. File counts are an inventory aid only. Tests may be disabled, stale, flaky, mocked beyond production fidelity or absent from CI; verify their scripts/workflows before treating them as release gates.

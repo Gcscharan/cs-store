@@ -16,8 +16,8 @@ describe('DeviceToken Model - Property Tests', () => {
 
       // Generator for valid Expo push token format
       const expoPushTokenArb = fc.oneof(
-        fc.string({ minLength: 20, maxLength: 100 }).map(s => `ExponentPushToken[${s}]`),
-        fc.string({ minLength: 20, maxLength: 100 }) // Generic token format
+        fc.stringMatching(/^[A-Za-z0-9_-]{20,100}$/).map(s => `ExponentPushToken[${s}]`),
+        fc.stringMatching(/^[A-Za-z0-9._-]{20,100}$/) // Generic non-empty token format
       );
 
       // Generator for valid device token registration data
@@ -25,7 +25,7 @@ describe('DeviceToken Model - Property Tests', () => {
         adminId: objectIdArb,
         deviceToken: expoPushTokenArb,
         platform: fc.constantFrom('ios' as const, 'android' as const),
-        lastActiveAt: fc.date({ min: new Date('2020-01-01'), max: new Date('2030-12-31') }),
+        lastActiveAt: fc.date({ min: new Date('2020-01-01'), max: new Date('2030-12-31'), noInvalidDate: true }),
       });
 
       fc.assert(

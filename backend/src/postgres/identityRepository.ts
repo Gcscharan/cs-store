@@ -126,4 +126,35 @@ export class IdentityRepository {
  return this.findById(id);
  }
  async delete(id:string):Promise<boolean>{return Boolean((await this.database.query('DELETE FROM app_users WHERE id=$1',[id])).rowCount);}
+ /** Soft-delete and remove transient identity data without touching financial or claim history. */
+ async deactivateForAccountDeletion(id:string,replacementPhone:string,identifiers:{phone?:string|null;email?:string|null}={}):Promise<{id:string;phone:string;email:string|null}|null>{
+ if(!('release' in this.database)){
+ const client=await this.database.connect();
+ try{await client.query('BEGIN');const result=await new IdentityRepository(client).deactivateForAccountDeletion(id,replacementPhone,identifiers);await client.query('COMMIT');return result;}
+ catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
+ }
+ const client=this.database as PoolClient;
+ await client.query('SAVEPOINT identity_deletion_transaction_check');
+ await client.query('RELEASE SAVEPOINT identity_deletion_transaction_check');
+ const existing=await client.query('SELECT id,phone,email FROM app_users WHERE id=$1 FOR UPDATE',[id]);
+ if(!existing.rowCount)return null;
+ const old=existing.rows[0] as {id:string;phone:string;email:string|null};
+ const phones=[...new Set([old.phone,identifiers.phone].filter((value):value is string=>Boolean(value)))];
+ const emails=[...new Set([old.email,identifiers.email].filter((value):value is string=>Boolean(value)))];
+ await client.query(`UPDATE app_users SET name='Deleted account',phone=$2,email=NULL,avatar=NULL,password_hash=NULL,
+ is_profile_complete=false,mobile_verified=false,is_deleted=true,status='suspended',deleted_at=coalesce(deleted_at,now()),
+ notification_preferences='{}'::jsonb,push_token=NULL,expo_push_token=NULL,referral_code=NULL,referred_by=NULL,updated_at=now()
+ WHERE id=$1`,[id,replacementPhone]);
+ await client.query('DELETE FROM user_addresses WHERE user_id=$1',[id]);
+ await client.query('DELETE FROM user_oauth_identities WHERE user_id=$1',[id]);
+ await client.query('DELETE FROM user_device_tokens WHERE user_id=$1',[id]);
+ await client.query('DELETE FROM search_sessions WHERE user_id=$1',[id]);
+ if(phones.length||emails.length){
+  await client.query('DELETE FROM identity_otps WHERE phone=ANY($1::text[]) OR email=ANY($2::text[])',[phones,emails]);
+  await client.query('DELETE FROM pending_registrations WHERE phone=ANY($1::text[]) OR email=ANY($2::text[])',[phones,emails]);
+ }
+ await client.query(`UPDATE user_delivery_profiles SET phone=$2,aadhar_or_id=NULL,assigned_areas='{}' WHERE user_id=$1`,[id,replacementPhone]);
+ await client.query('DELETE FROM user_delivery_documents WHERE user_id=$1',[id]);
+ return {id,phone:old.phone,email:old.email};
+ }
 }

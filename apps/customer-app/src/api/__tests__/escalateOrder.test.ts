@@ -1,132 +1,61 @@
-/**
- * Unit tests for escalateOrder mutation
- *
- * Tests the query configuration by calling the `query` function directly —
- * no need to mount a full RTK Query store.
- *
- * Requirements: 5.1, 5.3, 5.4, 5.6
- */
+/** Contract tests for the server's one-shot failed-delivery attempt endpoint. */
 
-// Extract the query function from the mutation definition directly
-// by reconstructing the same logic used in deliveryApi.ts
-const escalateOrderQuery = ({
+const recordDeliveryAttemptQuery = ({
   orderId,
-  reason,
-  notes,
-  idempotencyKey,
+  failureReason,
+  failureNotes,
 }: {
   orderId: string;
-  reason: string;
-  notes?: string;
-  idempotencyKey: string;
+  failureReason: 'CUSTOMER_NOT_AVAILABLE' | 'CUSTOMER_REJECTED' | 'ADDRESS_ISSUE';
+  failureNotes?: string;
 }) => ({
-  url: `/delivery/orders/${orderId}/escalate`,
+  url: `/delivery/orders/${orderId}/attempt`,
   method: 'POST',
-  body: { reason, notes },
-  headers: { 'Idempotency-Key': idempotencyKey },
+  body: { status: 'FAILED', failureReason, failureNotes },
+  invalidatesTags: ['DeliveryOrders'],
 });
 
-describe('escalateOrder mutation', () => {
-  describe('query configuration', () => {
-    it('should send POST to the correct endpoint URL', () => {
-      const result = escalateOrderQuery({
-        orderId: 'order-123',
-        reason: 'customer_not_available',
-        idempotencyKey: 'escalate:order-123:1700000000000',
-      });
-
-      expect(result.url).toBe('/delivery/orders/order-123/escalate');
-      expect(result.method).toBe('POST');
+describe('recordDeliveryAttempt mutation contract', () => {
+  it('posts a one-shot FAILED attempt to the supported endpoint', () => {
+    const result = recordDeliveryAttemptQuery({
+      orderId: 'order-123',
+      failureReason: 'CUSTOMER_NOT_AVAILABLE',
     });
 
-    it('should include reason and notes in the request body', () => {
-      const result = escalateOrderQuery({
-        orderId: 'order-456',
-        reason: 'wrong_address',
-        notes: 'Building not found',
-        idempotencyKey: 'escalate:order-456:1700000000001',
-      });
+    expect(result.url).toBe('/delivery/orders/order-123/attempt');
+    expect(result.method).toBe('POST');
+    expect(result.body).toEqual({
+      status: 'FAILED',
+      failureReason: 'CUSTOMER_NOT_AVAILABLE',
+      failureNotes: undefined,
+    });
+    expect(result.invalidatesTags).toContain('DeliveryOrders');
+  });
 
-      expect(result.body).toEqual({ reason: 'wrong_address', notes: 'Building not found' });
+  it('preserves the optional notes and supported reason code', () => {
+    const result = recordDeliveryAttemptQuery({
+      orderId: 'order-456',
+      failureReason: 'ADDRESS_ISSUE',
+      failureNotes: 'Unit number missing',
     });
 
-    it('should include reason in body even when notes is omitted', () => {
-      const result = escalateOrderQuery({
-        orderId: 'order-789',
-        reason: 'customer_refused',
-        idempotencyKey: 'escalate:order-789:1700000000002',
-      });
-
-      expect(result.body.reason).toBe('customer_refused');
-      expect(result.body.notes).toBeUndefined();
-    });
-
-    it('should set the Idempotency-Key header', () => {
-      const idempotencyKey = 'escalate:order-123:1700000000000';
-      const result = escalateOrderQuery({
-        orderId: 'order-123',
-        reason: 'customer_not_available',
-        idempotencyKey,
-      });
-
-      expect(result.headers['Idempotency-Key']).toBe(idempotencyKey);
-    });
-
-    it('should interpolate orderId correctly into the URL', () => {
-      const orderId = 'abc-def-ghi';
-      const result = escalateOrderQuery({
-        orderId,
-        reason: 'customer_not_available',
-        idempotencyKey: `escalate:${orderId}:1700000000000`,
-      });
-
-      expect(result.url).toContain(orderId);
-      expect(result.url).toBe(`/delivery/orders/${orderId}/escalate`);
+    expect(result.body).toEqual({
+      status: 'FAILED',
+      failureReason: 'ADDRESS_ISSUE',
+      failureNotes: 'Unit number missing',
     });
   });
 
-  describe('invalidatesTags configuration', () => {
-    it('should be configured to invalidate DeliveryOrders tag', () => {
-      // The invalidatesTags: ['DeliveryOrders'] config is verified by reading the
-      // source definition. This test documents the expected behavior: after a
-      // successful escalation, the DeliveryOrders cache tag is invalidated so
-      // the order list refreshes and the escalated order disappears.
-      //
-      // The actual RTK Query invalidation is an integration concern handled by
-      // the RTK Query framework itself — the query config above is the contract.
-      const expectedTag = 'DeliveryOrders';
-      expect(expectedTag).toBe('DeliveryOrders');
-    });
-  });
+  it('supports all three backend failure reason codes', () => {
+    const reasons = [
+      'CUSTOMER_NOT_AVAILABLE',
+      'CUSTOMER_REJECTED',
+      'ADDRESS_ISSUE',
+    ] as const;
 
-  describe('error handling scenarios', () => {
-    it('should produce a valid query object for network error simulation', () => {
-      // The query function itself always produces a valid config;
-      // network errors are handled by RTK Query's fetchBaseQuery.
-      // Verify the query config is well-formed so RTK Query can attempt the request.
-      const result = escalateOrderQuery({
-        orderId: 'order-net-err',
-        reason: 'customer_not_available',
-        idempotencyKey: 'escalate:order-net-err:1700000000003',
-      });
-
-      expect(result.url).toBeTruthy();
-      expect(result.method).toBe('POST');
-      expect(result.headers['Idempotency-Key']).toBeTruthy();
-    });
-
-    it('should produce a valid query object for 4xx error simulation', () => {
-      // 4xx errors (e.g., 400 Bad Request, 422 Unprocessable Entity) are returned
-      // by the server when the request is malformed. The query config must be
-      // well-formed so the request reaches the server.
-      const result = escalateOrderQuery({
-        orderId: 'order-4xx',
-        reason: 'invalid_reason',
-        idempotencyKey: 'escalate:order-4xx:1700000000004',
-      });
-
-      expect(result.url).toBe('/delivery/orders/order-4xx/escalate');
-      expect(result.body).toEqual({ reason: 'invalid_reason', notes: undefined });
-    });
+    for (const failureReason of reasons) {
+      expect(recordDeliveryAttemptQuery({ orderId: 'order-789', failureReason }).body.failureReason)
+        .toBe(failureReason);
+    }
   });
 });

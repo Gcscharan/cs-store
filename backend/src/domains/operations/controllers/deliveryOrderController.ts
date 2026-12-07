@@ -25,6 +25,9 @@ import { PushNotificationService } from "../../../utils/PushNotificationService"
 import { publish } from "../../events/eventBus";
 import { createDeliveryCompletedEvent, createEarningsCreditedEvent } from "../../events/delivery.events";
 
+const MAX_DELIVERY_OTP_ATTEMPTS = 5;
+const DELIVERY_OTP_LOCKOUT_SECONDS = 300;
+
 const getApprovedDeliveryBoy = async (user: any): Promise<any | null> => {
   if (!user || user.role !== "delivery") return null;
   if (String(user.status || "") !== "active") return null;
@@ -626,9 +629,113 @@ export const acceptOrder = async (
   req: AuthRequest,
   res: Response
 ): Promise<void> => {
-  throw new Error(
-    "Order status mutation is frozen. Use orderStateService.transition()"
-  );
+  try {
+    const { orderId } = req.params;
+    const user = req.user;
+    if (!user) {
+      res.status(401).json({ error: "Authentication required" });
+      return;
+    }
+
+    const deliveryBoy = await getApprovedDeliveryBoy(user);
+    if (!deliveryBoy) {
+      res.status(403).json({ error: "Account not approved or delivery profile not active" });
+      return;
+    }
+
+    const order = await Order.findById(orderId);
+    if (!order) {
+      res.status(404).json({ error: "Order not found" });
+      return;
+    }
+
+    if (String((order as any).deliveryBoyId || "") !== String((deliveryBoy as any)._id)) {
+      res.status(403).json({ error: "Order is not assigned to this delivery partner" });
+      return;
+    }
+    if (String((order as any).orderStatus || "").toUpperCase() !== "ASSIGNED") {
+      res.status(409).json({ error: "Only assigned orders can be accepted" });
+      return;
+    }
+
+    const history: any[] = Array.isArray((order as any).assignmentHistory)
+      ? (order as any).assignmentHistory
+      : [];
+    let existingIndex = -1;
+    history.forEach((item, index) => {
+      if (String(item?.riderId || "") === String((deliveryBoy as any)._id)) {
+        existingIndex = index;
+      }
+    });
+    const existing = existingIndex >= 0 ? history[existingIndex] : null;
+    if (String(existing?.status || "").toLowerCase() === "rejected") {
+      res.status(409).json({ error: "This delivery assignment was already rejected" });
+      return;
+    }
+    if (String(existing?.status || "").toLowerCase() === "accepted") {
+      res.json({ success: true, message: "Order already accepted", order });
+      return;
+    }
+
+    const acceptedAt = new Date();
+    const update: Record<string, unknown> = existingIndex >= 0
+      ? {
+          $set: {
+            [`assignmentHistory.${existingIndex}.status`]: "accepted",
+            [`assignmentHistory.${existingIndex}.acceptedAt`]: acceptedAt,
+          },
+        }
+      : {
+          $push: {
+            assignmentHistory: {
+              riderId: (deliveryBoy as any)._id,
+              offeredAt: acceptedAt,
+              acceptedAt,
+              status: "accepted",
+            },
+          },
+        };
+    const acceptedOrder = await Order.findOneAndUpdate(
+      {
+        _id: order._id,
+        deliveryBoyId: (deliveryBoy as any)._id,
+        orderStatus: { $in: ["ASSIGNED", "assigned"] },
+        ...(existingIndex >= 0
+          ? { [`assignmentHistory.${existingIndex}.status`]: existing.status }
+          : {}),
+        ...(existingIndex < 0
+          ? { assignmentHistory: { $not: { $elemMatch: { riderId: (deliveryBoy as any)._id } } } }
+          : {}),
+      },
+      update,
+      { new: true }
+    );
+
+    if (!acceptedOrder) {
+      // A concurrent retry may have completed the same acceptance.
+      const latest = await Order.findById(order._id);
+      const accepted = (latest as any)?.assignmentHistory?.some(
+        (item: any) =>
+          String(item?.riderId || "") === String((deliveryBoy as any)._id) &&
+          String(item?.status || "").toLowerCase() === "accepted"
+      );
+      if (
+        accepted &&
+        String((latest as any)?.deliveryBoyId || "") === String((deliveryBoy as any)._id) &&
+        String((latest as any)?.orderStatus || "").toUpperCase() === "ASSIGNED"
+      ) {
+        res.json({ success: true, message: "Order already accepted", order: latest });
+        return;
+      }
+      res.status(409).json({ error: "Order assignment changed; refresh and try again" });
+      return;
+    }
+
+    res.json({ success: true, message: "Order accepted", order: acceptedOrder });
+  } catch (error) {
+    logger.error("Accept order error:", error);
+    res.status(500).json({ error: "Failed to accept order. Please try again later." });
+  }
 };
 
 /**
@@ -662,21 +769,91 @@ export const rejectOrder = async (
       return;
     }
 
-    // Add to assignment history
-    order.assignmentHistory.push({
-      riderId: deliveryBoy._id,
-      offeredAt: new Date(),
-      rejectedAt: new Date(),
-      status: "rejected",
-    } as any);
+    if (String((order as any).deliveryBoyId || "") !== String((deliveryBoy as any)._id)) {
+      res.status(403).json({ error: "Order is not assigned to this delivery partner" });
+      return;
+    }
+    if (String((order as any).orderStatus || "").toUpperCase() !== "ASSIGNED") {
+      res.status(409).json({ error: "Only assigned orders can be rejected" });
+      return;
+    }
 
-    await order.save();
+    const currentHistory: any[] = Array.isArray((order as any).assignmentHistory)
+      ? (order as any).assignmentHistory
+      : [];
+    let priorIndex = -1;
+    currentHistory.forEach((item, index) => {
+      if (String(item?.riderId || "") === String((deliveryBoy as any)._id)) {
+        priorIndex = index;
+      }
+    });
+    const previous = priorIndex >= 0 ? currentHistory[priorIndex] : null;
+    if (String(previous?.status || "").toLowerCase() === "rejected") {
+      res.json({ success: true, message: "Order already rejected" });
+      return;
+    }
+    if (String(previous?.status || "").toLowerCase() === "accepted") {
+      res.status(409).json({ error: "An accepted assignment cannot be rejected" });
+      return;
+    }
+
+    const rejectedAt = new Date();
+    const update: Record<string, unknown> = priorIndex >= 0
+      ? {
+          $set: {
+            [`assignmentHistory.${priorIndex}.status`]: "rejected",
+            [`assignmentHistory.${priorIndex}.rejectedAt`]: rejectedAt,
+          },
+        }
+      : {
+          $push: {
+            assignmentHistory: {
+              riderId: deliveryBoy._id,
+              offeredAt: rejectedAt,
+              rejectedAt,
+              status: "rejected",
+            },
+          },
+        };
+    const rejectedOrder = await Order.findOneAndUpdate(
+      {
+        _id: order._id,
+        deliveryBoyId: deliveryBoy._id,
+        orderStatus: { $in: ["ASSIGNED", "assigned"] },
+        ...(priorIndex >= 0
+          ? { [`assignmentHistory.${priorIndex}.status`]: previous.status }
+          : {}),
+        ...(priorIndex < 0
+          ? { assignmentHistory: { $not: { $elemMatch: { riderId: deliveryBoy._id } } } }
+          : {}),
+      },
+      update,
+      { new: true }
+    );
+    if (!rejectedOrder) {
+      const latest = await Order.findById(order._id);
+      const rejected = (latest as any)?.assignmentHistory?.some(
+        (item: any) =>
+          String(item?.riderId || "") === String((deliveryBoy as any)._id) &&
+          String(item?.status || "").toLowerCase() === "rejected"
+      );
+      if (
+        rejected &&
+        String((latest as any)?.deliveryBoyId || "") === String((deliveryBoy as any)._id) &&
+        String((latest as any)?.orderStatus || "").toUpperCase() === "ASSIGNED"
+      ) {
+        res.json({ success: true, message: "Order already rejected" });
+        return;
+      }
+      res.status(409).json({ error: "Order assignment changed; refresh and try again" });
+      return;
+    }
 
     // Emit socket event to reassign
     const io = (req as any).app.get("io");
     if (io) {
       io.to("admin_room").emit("order:rejected", {
-        orderId: order._id,
+        orderId: rejectedOrder._id,
         deliveryBoyId: deliveryBoy._id,
         reason,
       });
@@ -1367,6 +1544,8 @@ export const createCodCollection = async (req: AuthRequest, res: Response): Prom
 
     const orderObjectId = new mongoose.Types.ObjectId(String(orderId));
     const now = new Date();
+    const collectedByActorId = new mongoose.Types.ObjectId(String((deliveryBoy as any)._id));
+    const upiRef = body?.upiRef ? String(body.upiRef).trim() : null;
 
     let created: any = null;
     try {
@@ -1375,10 +1554,10 @@ export const createCodCollection = async (req: AuthRequest, res: Response): Prom
         mode,
         amount: amountNum,
         currency: "INR",
-        collectedByActorId: new mongoose.Types.ObjectId(String((deliveryBoy as any)._id)),
+        collectedByActorId,
         collectedAt: now,
         idempotencyKey,
-        upiRef: body?.upiRef ? String(body.upiRef).trim() : null,
+        upiRef,
         notes: body?.notes ? String(body.notes).trim() : null,
         deviceContext: body?.deviceContext && typeof body.deviceContext === "object" ? body.deviceContext : null,
       });
@@ -1387,7 +1566,14 @@ export const createCodCollection = async (req: AuthRequest, res: Response): Prom
       const isDup = e?.code === 11000 || msg.includes("E11000");
       if (isDup) {
         const existing = await CodCollection.findOne({ orderId: orderObjectId }).lean();
-        if (existing && String((existing as any).idempotencyKey) === idempotencyKey) {
+        const sameIdempotentPayload =
+          existing &&
+          String((existing as any).idempotencyKey) === idempotencyKey &&
+          String((existing as any).collectedByActorId) === String(collectedByActorId) &&
+          String((existing as any).mode || "").toUpperCase() === mode &&
+          Number((existing as any).amount) === amountNum &&
+          (mode !== "UPI" || String((existing as any).upiRef || "").trim() === String(upiRef || "").trim());
+        if (sameIdempotentPayload) {
           res.status(200).json({
             success: true,
             codCollection: {
@@ -1407,7 +1593,7 @@ export const createCodCollection = async (req: AuthRequest, res: Response): Prom
           });
           return;
         }
-        res.status(409).json({ error: "COD_COLLECTION_ALREADY_RECORDED" });
+        res.status(409).json({ error: "COD_COLLECTION_ALREADY_RECORDED_OR_IDEMPOTENCY_KEY_REUSED" });
         return;
       }
       throw e;
@@ -1732,10 +1918,6 @@ export const verifyDeliveryOtp = async (req: AuthRequest, res: Response): Promis
     }
 
     // ── OTP Rate Limiting (Security hardening) ──────────────────────────────
-    const MAX_OTP_ATTEMPTS = 5;
-    const OTP_LOCKOUT_SECONDS = 300; // 5 minutes
-
-    const failedAttempts = Number((orderDoc as any).deliveryOtpFailedAttempts || 0);
     const lockedUntil = (orderDoc as any).deliveryOtpLockedUntil as Date | undefined;
 
     if (lockedUntil && new Date(lockedUntil).getTime() > Date.now()) {
@@ -1766,6 +1948,86 @@ export const verifyDeliveryOtp = async (req: AuthRequest, res: Response): Promis
     const issuedTo = (orderDoc as any).deliveryOtpIssuedTo;
     if (!issuedTo || String(issuedTo) !== String((deliveryBoy as any)._id)) {
       res.status(403).json({ error: "OTP is not issued for this delivery partner" });
+      return;
+    }
+
+    // Reserve one verification attempt atomically. A read/modify/save counter
+    // loses increments when wrong OTP submissions race, allowing more than the
+    // established five-attempt limit. Expired lockouts begin a fresh window.
+    const attemptTime = new Date();
+    const eligibleLockout = [
+      { deliveryOtpLockedUntil: { $exists: false } },
+      { deliveryOtpLockedUntil: null },
+      { deliveryOtpLockedUntil: { $lte: attemptTime } },
+    ];
+    let attemptReservation: any = null;
+    if (lockedUntil && new Date(lockedUntil).getTime() <= attemptTime.getTime()) {
+      attemptReservation = await Order.findOneAndUpdate(
+        {
+          _id: orderDoc._id,
+          deliveryOtpLockedUntil: { $lte: attemptTime },
+          orderStatus: { $in: ["IN_TRANSIT", "OUT_FOR_DELIVERY"] },
+          deliveryOtpIssuedTo: (deliveryBoy as any)._id,
+        },
+        { $set: { deliveryOtpFailedAttempts: 1 }, $unset: { deliveryOtpLockedUntil: 1 } },
+        { new: true },
+      ).select("_id deliveryOtpFailedAttempts");
+    }
+
+    if (!attemptReservation) {
+      const eligibleAttempts = [
+        { deliveryOtpFailedAttempts: { $lt: MAX_DELIVERY_OTP_ATTEMPTS } },
+        { deliveryOtpFailedAttempts: { $exists: false } },
+      ];
+      attemptReservation = await Order.findOneAndUpdate(
+        {
+          _id: orderDoc._id,
+          $and: [
+            { $or: eligibleLockout },
+            { $or: eligibleAttempts },
+            { orderStatus: { $in: ["IN_TRANSIT", "OUT_FOR_DELIVERY"] } },
+            { deliveryOtpIssuedTo: (deliveryBoy as any)._id },
+          ],
+        },
+        { $inc: { deliveryOtpFailedAttempts: 1 }, $unset: { deliveryOtpLockedUntil: 1 } },
+        { new: true },
+      ).select("_id deliveryOtpFailedAttempts");
+    }
+
+    if (!attemptReservation) {
+      const latest = await Order.findById(orderDoc._id).select(
+        "orderStatus deliveryOtpFailedAttempts deliveryOtpLockedUntil"
+      ).lean() as any;
+      const latestLock = latest?.deliveryOtpLockedUntil as Date | undefined;
+      const latestCount = Number(latest?.deliveryOtpFailedAttempts || 0);
+      if (latestLock && new Date(latestLock).getTime() > Date.now()) {
+        const secondsRemaining = Math.ceil((new Date(latestLock).getTime() - Date.now()) / 1000);
+        res.status(429).json({
+          error: `Too many failed OTP attempts. Please wait ${secondsRemaining} seconds before trying again.`,
+        });
+        return;
+      }
+      if (latestCount >= MAX_DELIVERY_OTP_ATTEMPTS) {
+        const lockUntil = new Date(Date.now() + DELIVERY_OTP_LOCKOUT_SECONDS * 1000);
+        await Order.findOneAndUpdate(
+          {
+            _id: orderDoc._id,
+            deliveryOtpFailedAttempts: { $gte: MAX_DELIVERY_OTP_ATTEMPTS },
+            orderStatus: { $in: ["IN_TRANSIT", "OUT_FOR_DELIVERY"] },
+            $or: [
+              { deliveryOtpLockedUntil: { $exists: false } },
+              { deliveryOtpLockedUntil: null },
+              { deliveryOtpLockedUntil: { $lte: new Date() } },
+            ],
+          },
+          { $set: { deliveryOtpLockedUntil: lockUntil } },
+        );
+        res.status(429).json({
+          error: `Too many failed OTP attempts. Please wait ${DELIVERY_OTP_LOCKOUT_SECONDS} seconds before trying again.`,
+        });
+        return;
+      }
+      res.status(409).json({ error: "Order changed while verifying OTP; refresh and try again." });
       return;
     }
 
@@ -1938,20 +2200,33 @@ export const verifyDeliveryOtp = async (req: AuthRequest, res: Response): Promis
     // ── OTP Rate Limiting: Track failed attempts ──────────────────────────
     if (error?.name === "OtpVerificationError") {
       try {
-        const newFailedAttempts = (Number((await Order.findById(req.params.orderId).select("deliveryOtpFailedAttempts").lean() as any)?.deliveryOtpFailedAttempts) || 0) + 1;
-        const updateFields: any = { deliveryOtpFailedAttempts: newFailedAttempts };
-
-        if (newFailedAttempts >= 5) {
-          // Lock for 5 minutes after 5 failed attempts
-          updateFields.deliveryOtpLockedUntil = new Date(Date.now() + 300 * 1000);
+        // Attempts were already reserved atomically before verification; never
+        // read/modify/write the counter here. Install lockout at the fifth
+        // failed submission so concurrent sixth requests cannot pass.
+        const current = await Order.findById(req.params.orderId)
+          .select("deliveryOtpFailedAttempts deliveryOtpLockedUntil")
+          .lean() as any;
+        const failedAttempts = Number(current?.deliveryOtpFailedAttempts || 0);
+        if (failedAttempts >= MAX_DELIVERY_OTP_ATTEMPTS) {
+          const lockedUntil = new Date(Date.now() + DELIVERY_OTP_LOCKOUT_SECONDS * 1000);
+          await Order.findOneAndUpdate(
+            {
+              _id: req.params.orderId,
+              deliveryOtpFailedAttempts: { $gte: MAX_DELIVERY_OTP_ATTEMPTS },
+              orderStatus: { $in: ["IN_TRANSIT", "OUT_FOR_DELIVERY"] },
+              $or: [
+                { deliveryOtpLockedUntil: { $exists: false } },
+                { deliveryOtpLockedUntil: null },
+              ],
+            },
+            { $set: { deliveryOtpLockedUntil: lockedUntil } },
+          );
           logger.warn("[OTP_RATE_LIMIT] Locked OTP verification for order", {
             orderId: req.params.orderId,
-            failedAttempts: newFailedAttempts,
-            lockedUntil: updateFields.deliveryOtpLockedUntil,
+            failedAttempts,
+            lockedUntil,
           });
         }
-
-        await Order.findByIdAndUpdate(req.params.orderId, { $set: updateFields });
       } catch (rateLimitErr) {
         logger.error("[OTP_RATE_LIMIT] Failed to update attempt counter:", rateLimitErr);
       }
@@ -2143,7 +2418,7 @@ export const resendDeliveryOTP = async (
       notificationMessage = "New OTP sent to your phone.";
       responseMessage += " to customer's phone";
     } else {
-      notificationMessage = `Your OTP is: ${order.deliveryOtp}`;
+      notificationMessage = "Delivery OTP could not be sent because no customer contact method is available.";
       responseMessage += " (no contact info available)";
     }
 
@@ -2153,14 +2428,13 @@ export const resendDeliveryOTP = async (
       io.to(`user_${order.userId}`).emit("order:otpResent", {
         orderId: order._id,
         message: notificationMessage,
-        otp: !sentToPhone && !sentToEmail ? order.deliveryOtp : undefined,
       });
     }
 
     res.json({
       success: true,
       message: responseMessage,
-      otp: order.deliveryOtp, // Include OTP in response for testing
+      ...(process.env.NODE_ENV === "test" ? { otp: order.deliveryOtp } : {}),
       otpSentTo: {
         email: sentToEmail ? customer.email : null,
         phone: sentToPhone ? customer.phone : null,

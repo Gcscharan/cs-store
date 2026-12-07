@@ -221,11 +221,6 @@ export const createOrder = async (req: Request, res: Response) => {
     const userId = (req as any).user?._id;
     const paymentMethod = String(req.body?.paymentMethod || "").toLowerCase();
 
-    // 🔥 DEBUG LOGGING
-    console.log("🔥 CREATE ORDER BODY:", req.body);
-    console.log("🔥 PAYMENT METHOD:", paymentMethod);
-    console.log("🔥 USER ID:", userId);
-
     if (!userId) {
       return res.status(401).json({ message: "User not authenticated" });
     }
@@ -237,8 +232,7 @@ export const createOrder = async (req: Request, res: Response) => {
     // UPI VPA is optional for Razorpay UPI Intent flow
     // Only required when explicitly provided (for "Other UPI App" option)
     const upiVpa = paymentMethod === "upi" ? String(req.body?.upiVpa || "").trim() || undefined : undefined;
-    
-    console.log("🔥 UPI VPA:", upiVpa);
+    const couponCode = String(req.body?.couponCode || "").trim() || undefined;
 
     // ============================================================
     // PHASE 5: IDEMPOTENCY KEY ENFORCEMENT (BREAKING CHANGE)
@@ -260,7 +254,9 @@ export const createOrder = async (req: Request, res: Response) => {
     const { order, created } = await createOrderFromCart({
       userId,
       paymentMethod: paymentMethod as any,
+      addressId: req.body?.addressId === undefined ? undefined : String(req.body.addressId).trim(),
       upiVpa,
+      couponCode,
       idempotencyKey,
     });
 
@@ -288,15 +284,9 @@ export const createOrder = async (req: Request, res: Response) => {
       created: created,
     });
   } catch (error: any) {
-    console.error("🚨 FULL ERROR:", error);
-    console.error("🚨 ERROR MESSAGE:", error.message);
-    console.error("🚨 ERROR STACK:", error.stack);
-    
     logger.error("Create order error:", {
       message: error.message,
       statusCode: error.statusCode,
-      stack: error.stack,
-      fullError: error,
     });
     const statusCode = Number(error?.statusCode) || 500;
     if (statusCode >= 400 && statusCode < 500) {
@@ -304,9 +294,6 @@ export const createOrder = async (req: Request, res: Response) => {
     }
     return res.status(500).json({ 
       message: "Failed to create order",
-      error: process.env.NODE_ENV === 'development' ? error.message : undefined,
-      details: process.env.NODE_ENV === 'development' ? error.stack : undefined,
-      realError: error.message, // Always include for debugging
     });
   }
 };
@@ -335,15 +322,13 @@ export const placeOrderCOD = async (req: Request, res: Response) => {
       });
     }
 
-    logger.info("[DEBUG] placeOrderCOD:", { userId, idempotencyKey });
-
     const result = await createOrderFromCart({
       userId,
       paymentMethod: "cod",
+      addressId: req.body?.addressId === undefined ? undefined : String(req.body.addressId).trim(),
+      couponCode: String(req.body?.couponCode || "").trim() || undefined,
       idempotencyKey,
     });
-
-    logger.info("[DEBUG] placeOrderCOD: Order created:", { orderId: result.order?._id, created: result.created });
 
     return res.status(200).json({
       message: "Order placed with Cash on Delivery",
@@ -351,17 +336,15 @@ export const placeOrderCOD = async (req: Request, res: Response) => {
       created: result.created,
     });
   } catch (error: any) {
-    logger.error("[DEBUG] placeOrderCOD error:", {
+    logger.error("COD order placement error:", {
       message: error.message,
       statusCode: error.statusCode,
-      stack: error.stack,
     });
     const statusCode = Number(error?.statusCode) || 500;
     if (statusCode >= 400 && statusCode < 500) {
       return res.status(statusCode).json({ message: error.message || "Bad request", error: error.message });
     }
-    logger.error("COD order placement error:", error);
-    return res.status(500).json({ message: "Failed to place order (COD)", error: error.message });
+    return res.status(500).json({ message: "Failed to place order (COD)" });
   }
 };
 

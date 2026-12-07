@@ -13,7 +13,7 @@ import '../types/global.d.ts';
 describe('Stock Monitoring Integration', () => {
   let adminHeaders: any;
 
-  beforeAll(async () => {
+  beforeEach(async () => {
     const admin = await createTestAdmin();
     adminHeaders = getAuthHeadersForAdmin(admin);
   });
@@ -78,6 +78,26 @@ describe('Stock Monitoring Integration', () => {
       expect(notifications.length).toBe(0);
     });
 
+    it('should monitor low available stock through the admin PATCH product route', async () => {
+      const product = await global.createTestProduct({
+        name: 'Test Product PATCH Low Stock',
+        price: 100,
+        stock: 50,
+        category: 'groceries',
+      });
+
+      const response = await request(app)
+        .patch(`/api/admin/products/${product._id}`)
+        .set(adminHeaders)
+        .send({ stock: 8 });
+
+      expect(response.status).toBe(200);
+      expect(response.body.product.stock).toBe(8);
+      const notifications = await LowStockNotification.find({ productId: product._id });
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0].currentStock).toBe(8);
+    });
+
     it('should handle stock monitoring errors gracefully without blocking product update', async () => {
       // Create a test product
       const product = await global.createTestProduct({
@@ -132,6 +152,33 @@ describe('Stock Monitoring Integration', () => {
       expect(evaluateSpy).not.toHaveBeenCalled();
 
       evaluateSpy.mockRestore();
+    });
+
+    it('should evaluate sellable stock after a committed manual adjustment', async () => {
+      const product = await global.createTestProduct({
+        name: 'Test Product Manual Adjustment',
+        price: 100,
+        stock: 15,
+        category: 'groceries',
+      });
+
+      const response = await request(app)
+        .post('/api/admin/ops/inventory/adjustments')
+        .set(adminHeaders)
+        .set('Idempotency-Key', `stock-alert-${product._id}-${Date.now()}`)
+        .send({
+          productId: String(product._id),
+          delta: -7,
+          reason: 'stock monitoring integration test',
+        });
+
+      expect(response.status).toBe(201);
+      expect(response.body.adjustment.availableStock).toBe(8);
+
+      const notifications = await LowStockNotification.find({ productId: product._id });
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0].currentStock).toBe(8);
+      expect(notifications[0].priority).toBe('LOW');
     });
   });
 });

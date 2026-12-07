@@ -44,6 +44,8 @@ interface FormData {
   city: string;
   state: string;
   admin_district: string;
+  lat: number | null;
+  lng: number | null;
   label: LabelType;
   isDefault: boolean;
 }
@@ -65,6 +67,8 @@ const initialFormData: FormData = {
   city: '',
   state: '',
   admin_district: '',
+  lat: null,
+  lng: null,
   label: 'HOME',
   isDefault: false,
 };
@@ -161,6 +165,15 @@ const AddAddressScreen: React.FC = () => {
     return lat >= 8 && lat <= 37 && lng >= 68 && lng <= 97;
   };
 
+  const getValidatedCoordinates = (lat: unknown, lng: unknown): { lat: number; lng: number } | null => {
+    const parsedLat = Number(lat);
+    const parsedLng = Number(lng);
+    if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLng) || !isInIndia(parsedLat, parsedLng)) {
+      return null;
+    }
+    return { lat: parsedLat, lng: parsedLng };
+  };
+
   // 🔒 SAFETY: Validate coordinates before using in map
   const sanitizeCoordinate = (coord: { latitude: number; longitude: number; latitudeDelta?: number; longitudeDelta?: number }) => {
     const lat = Number(coord.latitude);
@@ -172,7 +185,6 @@ const AddAddressScreen: React.FC = () => {
       lat < -90 || lat > 90 ||
       lng < -180 || lng > 180
     ) {
-      console.warn('[AddAddress] Invalid coordinate:', coord);
       return {
         latitude: 20.5937,
         longitude: 78.9629,
@@ -191,14 +203,12 @@ const AddAddressScreen: React.FC = () => {
 
   // Use current location
   const handleUseCurrentLocation = async () => {
-    console.log("📍 CLICK: Use Current Location", { time: Date.now() });
     
     // STEP 0: Lock scroll position BEFORE any state changes
     const currentOffset = scrollY.current;
     
     // 🔒 CRITICAL FIX 2: Prevent duplicate reverse geocode calls
     if (isFetchingRef.current) {
-      console.log("🔒 ALREADY FETCHING - SKIPPING DUPLICATE CALL");
       return;
     }
     isFetchingRef.current = true;
@@ -206,24 +216,16 @@ const AddAddressScreen: React.FC = () => {
     setIsDetecting(true);
     try {
       // STEP 1: Request permission
-      console.log("🔐 REQUESTING LOCATION PERMISSION", { time: Date.now() });
       let { status, granted, canAskAgain } = await Location.requestForegroundPermissionsAsync();
-      console.log("🔐 LOCATION PERMISSION RESULT", {
-        status,
-        granted,
-        canAskAgain,
-        time: Date.now()
-      });
+
       
       if (status !== 'granted') {
-        console.error("❌ Permission denied - stopping flow", { status, granted, canAskAgain });
         Alert.alert('Permission Denied', 'Please enable location permissions in settings');
         setIsDetecting(false);
         return;
       }
 
       // STEP 2: Get GPS location with timeout wrapper
-      console.log("📡 FETCHING GPS LOCATION", { time: Date.now() });
       
       const getLocationWithTimeout = async (timeoutMs: number = 30000) => {
         return Promise.race([
@@ -238,16 +240,10 @@ const AddAddressScreen: React.FC = () => {
       
       let location = await getLocationWithTimeout(30000) as Location.LocationObject;
       
-      console.log("📡 GPS LOCATION SUCCESS", {
-        lat: location.coords.latitude,
-        lng: location.coords.longitude,
-        accuracy: location.coords.accuracy,
-        time: Date.now()
-      });
+
       
       // STEP 2.1: Check GPS accuracy
       if (location.coords.accuracy && location.coords.accuracy > 100) {
-        console.warn("⚠️ Low GPS Accuracy", location.coords.accuracy);
         
         Alert.alert(
           "Low Location Accuracy",
@@ -271,6 +267,20 @@ const AddAddressScreen: React.FC = () => {
         latitude: location.coords.latitude,
         longitude: location.coords.longitude,
       };
+
+      const validatedCoordinates = getValidatedCoordinates(coords.latitude, coords.longitude);
+      if (!validatedCoordinates) {
+        Alert.alert('Invalid Location', 'We currently support addresses only within India.');
+        return;
+      }
+
+      // Keep the exact validated point even if reverse geocoding fails; the
+      // server will validate the coordinates again when the address is saved.
+      setFormData(prev => ({
+        ...prev,
+        lat: validatedCoordinates.lat,
+        lng: validatedCoordinates.lng,
+      }));
       
       const safeCoords = sanitizeCoordinate({
         ...coords,
@@ -278,12 +288,10 @@ const AddAddressScreen: React.FC = () => {
         longitudeDelta: 0.005,
       });
       
-      console.log("🗺️ SETTING MAP REGION", { safeCoords, time: Date.now() });
       setMapRegion(safeCoords);
       setShowMap(true);
 
       // STEP 3: Reverse geocode to get pincode and address (with timeout)
-      console.log("🏠 STARTING REVERSE GEOCODING", { coords, time: Date.now() });
       
       // Check cache first
       const cacheKey = `${coords.latitude.toFixed(4)},${coords.longitude.toFixed(4)}`;
@@ -306,49 +314,20 @@ const AddAddressScreen: React.FC = () => {
         
         const address = addresses?.[0];
         
-        // STEP 3.1: Log full raw response
-        console.log("📦 FULL REVERSE GEOCODE RESPONSE", JSON.stringify(addresses, null, 2));
         
-        console.log("🏠 REVERSE GEOCODE RESULT", { 
-          address: address ? {
-            postalCode: address.postalCode,
-            city: address.city,
-            district: address.district,
-            region: address.region,
-            subregion: address.subregion,
-            name: address.name,
-            street: address.street
-          } : null,
-          time: Date.now()
-        });
+
         
-        // STEP 3.2: Log all available fields
-        console.log("📍 GEOCODE FIELDS", {
-          name: address?.name,
-          street: address?.street,
-          subregion: address?.subregion,
-          district: address?.district,
-          city: address?.city,
-          region: address?.region,
-          postalCode: address?.postalCode,
-        });
+
         
         if (address) {
           // STEP 3.3: Trace area mapping logic
-          console.log("🧠 AREA MAPPING INPUT", {
-            street: address.street,
-            subregion: address.subregion,
-            district: address.district,
-            name: address.name,
-            formattedAddress: address.formattedAddress
-          });
+
           
           // 🚀 CRITICAL FIX 1: Smart area parsing from formattedAddress
           let extractedArea = '';
           if (address.formattedAddress) {
             // STEP 1: Split address into parts
             const parts = address.formattedAddress.split(',').map((p: string) => p.trim());
-            console.log("📝 FORMATTED ADDRESS PARTS", { parts });
             
             // STEP 2: Remove house number part (address.name)
             const filtered = parts.filter(part => part !== address.name);
@@ -360,7 +339,6 @@ const AddAddressScreen: React.FC = () => {
               !part.includes(address.postalCode || '')
             );
             
-            console.log("🧹 CLEANED PARTS", { cleanParts });
             
             // STEP 4: Pick best area candidate (locality validation)
             extractedArea = 
@@ -381,11 +359,7 @@ const AddAddressScreen: React.FC = () => {
           
           const usedFallback = areaSource !== 'formattedAddress';
           
-          console.log("✅ FINAL AREA VALUE", { mappedArea, isEmpty: !mappedArea, source: areaSource, usedFallback });
-          console.log("🔄 AREA FALLBACK USED", {
-            used: areaSource,
-            value: mappedArea
-          });
+
           
           const newFormData = {
             pincode: address.postalCode || formData.pincode,
@@ -394,6 +368,8 @@ const AddAddressScreen: React.FC = () => {
             admin_district: address.subregion || formData.admin_district,
             area: mappedArea,
             house: address.name || '',
+            lat: validatedCoordinates.lat,
+            lng: validatedCoordinates.lng,
           };
           
           // 🎯 POLISH 1: Show inline hint if fallback was used (non-intrusive)
@@ -401,11 +377,7 @@ const AddAddressScreen: React.FC = () => {
             setShowAreaHint(true);
           }
           
-          console.log("🧠 UPDATING FORM DATA", { 
-            before: formData,
-            after: newFormData,
-            time: Date.now()
-          });
+
           
           // Smooth transition: delay form update slightly
           setTimeout(() => {
@@ -424,25 +396,17 @@ const AddAddressScreen: React.FC = () => {
           }, 120);
           
           // STEP 3.4: Verify form update
-          console.log("🧾 FORM DATA AFTER UPDATE", {
-            house: newFormData.house,
-            area: newFormData.area,
-            city: newFormData.city,
-            state: newFormData.state,
-            pincode: newFormData.pincode
-          });
+
           
           // STEP 4: Validate GPS-detected pincode via API (required for submit)
           // Mark as GPS source to prevent redundant validation if user doesn't edit
           if (address.postalCode) {
-            console.log("🌐 VALIDATING GPS PINCODE VIA API", { pincode: address.postalCode, time: Date.now() });
             // Mark validation source as GPS
             setValidationSource("gps");
             setTimeout(() => {
               validatePincode(address.postalCode);
             }, 150);
           } else {
-            console.warn("⚠️ No postal code in geocode result");
           }
           
           // Auto-focus house field after GPS detection with controlled scroll
@@ -450,15 +414,9 @@ const AddAddressScreen: React.FC = () => {
             houseRef.current?.focus();
           }, 400);
         } else {
-          console.error("❌ No address returned from reverse geocoding");
         }
       } catch (geocodeError) {
-        console.error("❌ REVERSE GEOCODING FAILED", {
-          error: geocodeError,
-          message: geocodeError instanceof Error ? geocodeError.message : String(geocodeError),
-          coords,
-          time: Date.now()
-        });
+
         
         // Still show map even if geocoding fails
         setShowMap(true);
@@ -471,17 +429,10 @@ const AddAddressScreen: React.FC = () => {
         );
       }
       
-      console.log("✅ USE CURRENT LOCATION COMPLETED", { time: Date.now() });
     } catch (e) {
-      console.error("❌ USE CURRENT LOCATION FAILED", {
-        error: e,
-        message: e instanceof Error ? e.message : String(e),
-        stack: e instanceof Error ? e.stack : undefined,
-        time: Date.now()
-      });
+
       Alert.alert('Error', 'Could not detect your location');
     } finally {
-      console.log("🎯 SETTING isDetecting = false", { time: Date.now() });
       setIsDetecting(false);
       // 🔒 Release lock
       isFetchingRef.current = false;
@@ -489,8 +440,19 @@ const AddAddressScreen: React.FC = () => {
   };
 
   const handleMapSelect = async (coords: { latitude: number; longitude: number }) => {
+    const validatedCoordinates = getValidatedCoordinates(coords.latitude, coords.longitude);
+    if (!validatedCoordinates) {
+      Alert.alert('Invalid Location', 'Choose a location within India.');
+      return;
+    }
+
     const safeCoords = sanitizeCoordinate({ ...mapRegion, ...coords });
     setMapRegion(safeCoords);
+    setFormData(prev => ({
+      ...prev,
+      lat: validatedCoordinates.lat,
+      lng: validatedCoordinates.lng,
+    }));
     
     try {
       const [address] = await Location.reverseGeocodeAsync(coords);
@@ -503,6 +465,8 @@ const AddAddressScreen: React.FC = () => {
           admin_district: address.subregion || prev.admin_district,
           area: `${address.street || ''} ${address.subregion || ''}`.trim(),
           house: address.name || '',
+          lat: validatedCoordinates.lat,
+          lng: validatedCoordinates.lng,
         }));
         if (address.postalCode) validatePincode(address.postalCode);
       }
@@ -512,11 +476,9 @@ const AddAddressScreen: React.FC = () => {
 
   // Validate pincode when it reaches 6 digits
   const validatePincode = useCallback(async (pincode: string) => {
-    console.log("🌐 VALIDATE PINCODE CALLED", { pincode, time: Date.now() });
     
     const cleaned = pincode.replace(/\D/g, '');
     if (cleaned.length !== 6) {
-      console.log("⚠️ Pincode not 6 digits, skipping validation", { cleaned, length: cleaned.length });
       setPincodeStatus({
         isChecking: false,
         isResolved: false,
@@ -527,14 +489,9 @@ const AddAddressScreen: React.FC = () => {
     }
 
     // 🔒 Immediately mark as checking (prevents race condition submit)
-    console.log("🌐 PINCODE API REQUEST STARTING", { pincode: cleaned, time: Date.now() });
     
     // 📊 PRODUCTION MONITORING LOG
-    console.log("PINCODE_VALIDATION", {
-      source: validationSource,
-      pincode: cleaned,
-      timestamp: Date.now(),
-    });
+
     
     setPincodeStatus({
       isChecking: true,
@@ -546,23 +503,14 @@ const AddAddressScreen: React.FC = () => {
     try {
       const result = await checkPincode(cleaned).unwrap();
       
-      console.log("✅ PINCODE API RESPONSE", { result });
       
       // 📊 PRODUCTION MONITORING LOG
-      console.log("PINCODE_VALIDATION", {
-        source: validationSource,
-        pincode: cleaned,
-        deliverable: result?.deliverable === true,
-        state: result?.state,
-        timestamp: Date.now(),
-        success: true,
-      });
+
       
       const isDeliverable = result?.deliverable === true;
       
       // ✅ ONLY update location data when deliverable
       if (isDeliverable && result.state) {
-        console.log("✅ Pincode is deliverable", { state: result.state, cities: result.cities });
         
         setFormData(prev => ({
           ...prev,
@@ -579,7 +527,6 @@ const AddAddressScreen: React.FC = () => {
         setAvailableCities(result.cities || []);
       } else {
         // ❗ DO NOT TOUCH EXISTING GPS DATA
-        console.warn("⚠️ Not deliverable - preserving GPS data");
         setAvailableCities([]);
       }
       
@@ -592,22 +539,10 @@ const AddAddressScreen: React.FC = () => {
           : '✗ We do not deliver to this pincode',
       });
     } catch (error) {
-      console.error("❌ PINCODE API FAILED", {
-        error,
-        message: error instanceof Error ? error.message : String(error),
-        pincode: cleaned,
-        time: Date.now()
-      });
+
       
       // 📊 PRODUCTION MONITORING LOG
-      console.log("PINCODE_VALIDATION", {
-        source: validationSource,
-        pincode: cleaned,
-        deliverable: false,
-        timestamp: Date.now(),
-        success: false,
-        error: error instanceof Error ? error.message : String(error),
-      });
+
       
       // ❗ DO NOT MODIFY FORM DATA
       setPincodeStatus({
@@ -642,6 +577,8 @@ const AddAddressScreen: React.FC = () => {
           city: addressToEdit.city || '',
           state: addressToEdit.state || '',
           admin_district: (addressToEdit as any).admin_district || '',
+          lat: getValidatedCoordinates((addressToEdit as any).lat, (addressToEdit as any).lng)?.lat ?? null,
+          lng: getValidatedCoordinates((addressToEdit as any).lat, (addressToEdit as any).lng)?.lng ?? null,
           label: (addressToEdit.label as LabelType) || 'HOME',
           isDefault: isDefaultAddress(addressToEdit),
         });
@@ -680,6 +617,8 @@ const AddAddressScreen: React.FC = () => {
         city: cleaned.length === 6 ? prev.city : '',
         state: cleaned.length === 6 ? prev.state : '',
         admin_district: cleaned.length === 6 ? prev.admin_district : '',
+        lat: null,
+        lng: null,
       }));
       
       setAvailableCities([]);
@@ -792,6 +731,14 @@ const AddAddressScreen: React.FC = () => {
       isDefault: formData.isDefault || addresses.length === 0,
     };
 
+    // Send coordinates only as a complete validated pair. Manual entry leaves
+    // both fields absent so the backend can use its normal validation/geocoding path.
+    const coordinates = getValidatedCoordinates(formData.lat, formData.lng);
+    if (coordinates) {
+      payload.lat = coordinates.lat;
+      payload.lng = coordinates.lng;
+    }
+
     try {
       if ((editingAddress as any)?._id) {
         const result = await updateAddress({ _id: (editingAddress as any)._id, ...payload }).unwrap();
@@ -831,6 +778,8 @@ const AddAddressScreen: React.FC = () => {
           city: addressToEdit.city || '',
           state: addressToEdit.state || '',
           admin_district: (addressToEdit as any).admin_district || '',
+          lat: getValidatedCoordinates((addressToEdit as any).lat, (addressToEdit as any).lng)?.lat ?? null,
+          lng: getValidatedCoordinates((addressToEdit as any).lat, (addressToEdit as any).lng)?.lng ?? null,
           label: (addressToEdit.label as LabelType) || 'HOME',
           isDefault: isDefaultAddress(addressToEdit),
         });
@@ -850,19 +799,6 @@ const AddAddressScreen: React.FC = () => {
   ];
 
   // RENDER TRACE
-  console.log("🎯 RENDER AddAddressScreen", {
-    isDetecting,
-    showMap,
-    pincodeStatus,
-    formData: {
-      pincode: formData.pincode,
-      city: formData.city,
-      state: formData.state,
-      house: formData.house,
-      area: formData.area
-    },
-    time: Date.now()
-  });
 
   return (
     <View style={styles.container}>
@@ -909,6 +845,41 @@ const AddAddressScreen: React.FC = () => {
             <Text style={styles.locationHelperText}>
               Using your current location helps delivery partners reach you faster
             </Text>
+          </View>
+
+          <View style={styles.mapPickerContainer}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityState={{ expanded: showMap }}
+              style={styles.mapToggleButton}
+              onPress={() => setShowMap((visible) => !visible)}
+              activeOpacity={0.75}
+            >
+              <Ionicons name="map-outline" size={20} color={Colors.primary} />
+              <Text style={styles.mapToggleText}>
+                {showMap ? 'Hide map' : 'Choose location on map'}
+              </Text>
+            </TouchableOpacity>
+            {showMap && (
+              <View>
+                <Text style={styles.mapHelperText}>
+                  Tap the map to set your delivery location. You can adjust it before saving.
+                </Text>
+                <MapView
+                  testID="address-map"
+                  accessibilityLabel="Choose delivery location"
+                  style={styles.mapView}
+                  provider={PROVIDER_GOOGLE}
+                  region={mapRegion}
+                  onPress={(event) => handleMapSelect(event.nativeEvent.coordinate)}
+                >
+                  <Marker
+                    coordinate={{ latitude: mapRegion.latitude, longitude: mapRegion.longitude }}
+                    title="Delivery location"
+                  />
+                </MapView>
+              </View>
+            )}
           </View>
 
           {/* Pincode */}
@@ -961,7 +932,7 @@ const AddAddressScreen: React.FC = () => {
                 ]}
                 value={cleanLocationName(formData.city)}
                 onChangeText={(text) => {
-                  setFormData(prev => ({ ...prev, city: text }));
+                  setFormData(prev => ({ ...prev, city: text, lat: null, lng: null }));
                   if (validationErrors.city) {
                     setValidationErrors(prev => ({ ...prev, city: '' }));
                   }
@@ -999,7 +970,7 @@ const AddAddressScreen: React.FC = () => {
                 <TouchableOpacity
                   key={index}
                   style={styles.chip}
-                  onPress={() => setFormData(prev => ({ ...prev, city }))}
+                  onPress={() => setFormData(prev => ({ ...prev, city, lat: null, lng: null }))}
                   activeOpacity={0.7}
                 >
                   <Text style={styles.chipText}>{cleanLocationName(city)}</Text>
@@ -1018,7 +989,7 @@ const AddAddressScreen: React.FC = () => {
               ]}
               value={formData.state}
               onChangeText={(text) => {
-                setFormData(prev => ({ ...prev, state: text }));
+                setFormData(prev => ({ ...prev, state: text, lat: null, lng: null }));
                 if (validationErrors.state) {
                   setValidationErrors(prev => ({ ...prev, state: '' }));
                 }
@@ -1073,7 +1044,7 @@ const AddAddressScreen: React.FC = () => {
               ]}
               value={formData.area}
               onChangeText={(text) => {
-                setFormData(prev => ({ ...prev, area: text }));
+                setFormData(prev => ({ ...prev, area: text, lat: null, lng: null }));
                 if (showAreaHint) setShowAreaHint(false);
                 if (validationErrors.area) {
                   setValidationErrors(prev => ({ ...prev, area: '' }));
@@ -1212,6 +1183,7 @@ const AddAddressScreen: React.FC = () => {
       <View style={styles.stickyFooter}>
         <Animated.View style={{ transform: [{ scale: buttonScale }] }}>
           <TouchableOpacity
+            testID="save-address-button"
             style={[
               styles.submitButton,
               (isLoading || 
@@ -1307,6 +1279,40 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     lineHeight: 18,
     paddingHorizontal: 20,
+  },
+  mapPickerContainer: {
+    marginBottom: 24,
+    width: '100%',
+  },
+  mapToggleButton: {
+    minHeight: 48,
+    width: '100%',
+    borderWidth: 1,
+    borderColor: Colors.primary,
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  mapToggleText: {
+    color: Colors.primary,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  mapHelperText: {
+    color: '#6B7280',
+    fontSize: 12,
+    lineHeight: 18,
+    marginTop: 8,
+    marginBottom: 8,
+  },
+  mapView: {
+    height: 240,
+    width: '100%',
+    borderRadius: 12,
+    overflow: 'hidden',
   },
   recommendedBadge: {
     position: 'absolute',

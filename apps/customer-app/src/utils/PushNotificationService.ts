@@ -66,10 +66,9 @@ export class PushNotificationService {
     
     try {
       const token = await msg.getToken();
-      console.log('FCM Token:', token);
       return token;
     } catch (error) {
-      console.error('Error getting FCM token:', error);
+      console.error('Error getting FCM token:', error instanceof Error ? error.name : 'UnknownError');
       return null;
     }
   }
@@ -83,10 +82,8 @@ export class PushNotificationService {
 
     try {
       return msg.onMessage(async remoteMessage => {
-        console.log('A new FCM message arrived!', JSON.stringify(remoteMessage));
-        logEvent('notification_received_foreground', { 
-          title: remoteMessage.notification?.title 
-        });
+        console.log('A new FCM message arrived');
+        logEvent('notification_received_foreground');
         
         Alert.alert(
           remoteMessage.notification?.title || 'New Notification',
@@ -108,10 +105,8 @@ export class PushNotificationService {
 
     try {
       msg.setBackgroundMessageHandler(async remoteMessage => {
-        console.log('Message handled in the background!', remoteMessage);
-        logEvent('notification_received_background', { 
-          title: remoteMessage.notification?.title 
-        });
+        console.log('FCM message handled in the background');
+        logEvent('notification_received_background');
       });
     } catch (error) {
       console.error('[PushNotificationService] Error setting up background listener:', error);

@@ -3,7 +3,6 @@ import {
   View,
   Text,
   StyleSheet,
-  ScrollView,
   TouchableOpacity,
   TextInput,
   Alert,
@@ -28,17 +27,19 @@ const AdminOpsScreen: React.FC = () => {
   const navigation = useNavigation<any>();
   const [activeTab, setActiveTab] = useState<'recovery' | 'outbox' | 'inventory'>('recovery');
   const [recoveryOrderId, setRecoveryOrderId] = useState('');
+  const validRecoveryOrderId = /^[a-f\d]{24}$/i.test(recoveryOrderId.trim());
   
   const outboxQ = useGetOutboxFailuresQuery(50);
   const inventoryQ = useGetInventoryDriftQuery(undefined);
   
   const { 
-    data: suggestionData, 
+    currentData: suggestionData,
     isFetching: isFetchingSuggestion,
+    isError: isSuggestionError,
     refetch: refetchSuggestion 
   } = useGetPaymentRecoverySuggestionQuery(
-    { orderId: recoveryOrderId },
-    { skip: !recoveryOrderId || recoveryOrderId.length < 10 }
+    { orderId: recoveryOrderId.trim() },
+    { skip: !validRecoveryOrderId }
   );
 
   const [executeRecovery, { isLoading: isExecutingRecovery }] = useExecutePaymentRecoveryMutation();
@@ -78,9 +79,18 @@ const AdminOpsScreen: React.FC = () => {
           value={recoveryOrderId}
           onChangeText={setRecoveryOrderId}
           autoCapitalize="none"
+          autoCorrect={false}
         />
+
+        {!!recoveryOrderId.trim() && !validRecoveryOrderId && (
+          <Text style={styles.muted}>Enter a valid 24-character order ID.</Text>
+        )}
         
         {isFetchingSuggestion && <ActivityIndicator style={{ marginTop: 20 }} color={Colors.primary} />}
+
+        {validRecoveryOrderId && isSuggestionError && (
+          <ErrorState message="Failed to load payment recovery suggestion" onRetry={refetchSuggestion} />
+        )}
         
         {suggestionData && (
           <View style={styles.suggestionBox}>
@@ -181,11 +191,9 @@ const AdminOpsScreen: React.FC = () => {
         ))}
       </View>
 
-      <ScrollView style={styles.flex}>
-        {activeTab === 'recovery' && renderRecovery()}
-        {activeTab === 'outbox' && renderOutbox()}
-        {activeTab === 'inventory' && renderInventory()}
-      </ScrollView>
+      {activeTab === 'recovery' && renderRecovery()}
+      {activeTab === 'outbox' && renderOutbox()}
+      {activeTab === 'inventory' && renderInventory()}
     </View>
   );
 };
@@ -193,7 +201,6 @@ const AdminOpsScreen: React.FC = () => {
 // Reuse styles from other admin screens
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: Colors.background },
-  flex: { flex: 1 },
   tabs: { flexDirection: 'row', backgroundColor: Colors.white, borderBottomWidth: 1, borderBottomColor: Colors.border },
   tab: { flex: 1, paddingVertical: 14, alignItems: 'center' },
   activeTab: { borderBottomWidth: 3, borderBottomColor: Colors.primary },

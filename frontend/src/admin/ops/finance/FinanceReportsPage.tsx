@@ -43,13 +43,15 @@ type GatewayPerformanceRow = {
 type ActiveTab = "revenue" | "refunds" | "net" | "gateway";
 
 function isoForDateInput(d: Date): string {
-  // date input expects yyyy-mm-dd
-  return d.toISOString().slice(0, 10);
+  // Date inputs represent the user's calendar day; don't shift them to UTC.
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
 function isoRangeStart(dateYmd: string): string {
-  // Start of local day expressed in UTC; good enough for admin reporting.
-  // (Backend uses exact ISO timestamps.)
+  // Finance report ranges use explicit UTC calendar-day boundaries.
   return `${dateYmd}T00:00:00.000Z`;
 }
 
@@ -92,7 +94,7 @@ export default function FinanceReportsPage(): JSX.Element {
       from: fromIso,
       to: toIso,
       currency,
-      limit: 2000,
+      limit: 5000,
     };
   }, [currency, fromIso, toIso]);
 
@@ -232,7 +234,7 @@ export default function FinanceReportsPage(): JSX.Element {
               value={toYmd}
               onChange={(e) => setToYmd(e.target.value)}
             />
-            <div className="mt-1 text-[11px] text-gray-500">Inclusive; exported as end-exclusive.</div>
+            <div className="mt-1 text-[11px] text-gray-500">Calendar dates are inclusive (UTC); requests use an end-exclusive boundary.</div>
           </div>
           <div className="rounded-lg border border-gray-200 bg-white p-3">
             <div className="text-xs font-medium text-gray-600">Currency</div>

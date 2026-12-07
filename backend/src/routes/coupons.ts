@@ -31,7 +31,13 @@ router.get("/", async (req: Request, res: Response) => {
 router.get("/smart", async (req: Request, res: Response) => {
   try {
     const { cartTotal } = req.query;
-    const total = parseFloat(cartTotal as string) || 0;
+    if (cartTotal !== undefined && (Array.isArray(cartTotal) || typeof cartTotal !== "string" || cartTotal.trim() === "")) {
+      return res.status(400).json({ message: "cartTotal must be a finite non-negative number" });
+    }
+    const total = cartTotal === undefined ? 0 : Number(cartTotal);
+    if (!Number.isFinite(total) || total < 0) {
+      return res.status(400).json({ message: "cartTotal must be a finite non-negative number" });
+    }
 
     const coupons = await Coupon.find({ 
       isActive: true, 
@@ -53,14 +59,19 @@ router.get("/smart", async (req: Request, res: Response) => {
  */
 router.post("/validate", async (req: Request, res: Response) => {
   try {
-    const { code, cartTotal } = req.body;
+    const { code, cartTotal } = req.body || {};
 
-    if (!code) {
+    if (typeof code !== "string" || !code.trim()) {
       return res.status(400).json({ valid: false, discount: 0, message: "Coupon code is required" });
     }
 
+    const normalizedCode = code.trim().toUpperCase();
+    if (typeof cartTotal !== "number" || !Number.isFinite(cartTotal) || cartTotal < 0) {
+      return res.status(400).json({ valid: false, discount: 0, message: "A valid cart total is required" });
+    }
+
     const coupon = await Coupon.findOne({ 
-      code: code.toUpperCase(), 
+      code: normalizedCode,
       isActive: true,
       expiryDate: { $gte: new Date() }
     });
@@ -69,19 +80,27 @@ router.post("/validate", async (req: Request, res: Response) => {
       return res.status(400).json({ valid: false, discount: 0, message: "Invalid or expired coupon code" });
     }
 
-    if (cartTotal < coupon.minCartValue) {
+    const minimum = Number(coupon.minCartValue);
+    const value = Number(coupon.discountValue);
+    if (!Number.isFinite(minimum) || minimum < 0 || !Number.isFinite(value) || value < 0) {
+      return res.status(400).json({ valid: false, discount: 0, message: "Coupon configuration is invalid" });
+    }
+
+    if (cartTotal < minimum) {
       return res.status(400).json({ 
         valid: false, 
         discount: 0, 
-        message: `This coupon requires a minimum cart value of ₹${coupon.minCartValue}` 
+        message: `This coupon requires a minimum cart value of ₹${minimum}`
       });
     }
 
     let discount = 0;
     if (coupon.discountType === 'percentage') {
-      discount = Math.round((cartTotal * coupon.discountValue) / 100);
+      discount = Math.round((cartTotal * value) / 100);
+    } else if (coupon.discountType === 'fixed') {
+      discount = value;
     } else {
-      discount = coupon.discountValue;
+      return res.status(400).json({ valid: false, discount: 0, message: "Coupon configuration is invalid" });
     }
 
     res.json({

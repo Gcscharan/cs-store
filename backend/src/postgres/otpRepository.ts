@@ -22,7 +22,7 @@ export class PostgresOtpRepository {
  else if(row.attempts>=3)outcome='exhausted';
  else{
  const expected=Buffer.from(row.otp);const actual=Buffer.from(candidate);
- const matches=expected.length===actual.length&&timingSafeEqual(expected,actual);
+ const matches=expected.length===actual.length&&timingSafeEqual(Uint8Array.from(expected),Uint8Array.from(actual));
  await client.query('UPDATE identity_otps SET attempts=attempts+1,is_used=$2,updated_at=now() WHERE id=$1',[row.id,matches]);
  outcome=matches?'verified':'invalid';
  }

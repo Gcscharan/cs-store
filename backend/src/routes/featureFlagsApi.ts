@@ -7,16 +7,10 @@
 
 import { Router, Request, Response } from "express";
 import { logger } from "../utils/logger";
-import { authenticateToken as requireAuth } from "../middleware/auth";
+import { authenticateToken, requireRole } from "../middleware/auth";
+import { auditLog } from "../middleware/auditLog";
 
 const router = Router();
-
-const requireAdmin = (req: any, res: any, next: any) => {
-  if (!req.user || req.user.role !== 'admin') {
-    return res.status(403).json({ error: 'Forbidden' });
-  }
-  next();
-};
 
 // ── In-memory flag store (production: use Redis/DB) ──
 let flags: Record<string, boolean> = {
@@ -42,21 +36,25 @@ router.get("/config/feature-flags", (req: Request, res: Response) => {
  * Admin only — update flag values (kill-switches)
  * SECURITY: Requires authenticated admin user
  */
-router.put("/admin/feature-flags", requireAuth, requireAdmin, (req: Request, res: Response) => {
+router.put("/admin/feature-flags", authenticateToken, requireRole(["admin"]), auditLog, (req: Request, res: Response) => {
   const updates = req.body;
 
-  if (!updates || typeof updates !== "object") {
+  if (!updates || typeof updates !== "object" || Array.isArray(updates)) {
     return res.status(400).json({ error: "Body must be an object of flag key-value pairs" });
   }
 
+  const entries = Object.entries(updates);
+  const invalid = entries.find(([key, value]) => !Object.prototype.hasOwnProperty.call(flags, key) || typeof value !== "boolean");
+  if (invalid) {
+    return res.status(400).json({ error: `Invalid feature flag update: ${invalid[0]}` });
+  }
+
   const changed: string[] = [];
-  for (const [key, value] of Object.entries(updates)) {
-    if (key in flags && typeof value === "boolean") {
-      const old = flags[key];
-      flags[key] = value;
-      if (old !== value) {
-        changed.push(`${key}: ${old} → ${value}`);
-      }
+  for (const [key, value] of entries as [keyof typeof flags, boolean][]) {
+    const old = flags[key];
+    flags[key] = value;
+    if (old !== value) {
+      changed.push(`${key}: ${old} → ${value}`);
     }
   }
 

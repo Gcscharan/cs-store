@@ -3,6 +3,7 @@ import { Server } from "socket.io";
 import { OrderEvent } from "../../../models/OrderEvent";
 import { Order } from "../../../models/Order";
 import { OrderStatus } from "../enums/OrderStatus";
+import { DeliverySocketEmitter } from "../../delivery/services/deliverySocketEmitter";
 
 /**
  * OrderEventBroadcaster
@@ -37,26 +38,32 @@ export class OrderEventBroadcaster {
 
     try {
       // Fetch order to get customer and delivery partner info
-      const order = await Order.findById(orderId)
-        .select('userId deliveryBoyId deliveryPartnerId')
-        .lean();
+      const order = await Order.findById(orderId).lean();
 
       if (!order) {
         logger.error(`[OrderEventBroadcaster] Order ${orderId} not found`);
         return;
       }
 
-      const eventPayload = {
-        orderId,
-        from,
-        to,
-        actorRole,
-        actorId,
-        timestamp: timestamp.toISOString(),
+      // The order state is already persisted when this outbox event is
+      // published. Use the event's `to` value explicitly so a delayed event
+      // cannot accidentally emit a later order state. DeliverySocketEmitter is
+      // the shared contract for versioning, allowedActions, and all rooms.
+      const eventOrder = {
+        ...order,
+        _id: order._id ?? orderId,
+        orderStatus: to,
       };
-
-      // Broadcast to admin room (all admins)
-      this.io.to("admin_room").emit("order:status:changed", eventPayload);
+      const emitter = new DeliverySocketEmitter(this.io);
+      await emitter.emitStatusChanged({
+        order: eventOrder,
+        previousStatus: from,
+        options: {
+          codCollected: Boolean((order as any).codCollected),
+          isNext: true,
+          riderHasLocation: false,
+        },
+      });
 
       logger.info(`✅ [OrderEventBroadcaster] Broadcasted ${from} → ${to} for order ${orderId}`);
     } catch (error) {

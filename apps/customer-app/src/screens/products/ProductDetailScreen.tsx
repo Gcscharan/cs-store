@@ -23,6 +23,8 @@ import { HomeSearchBar } from '../../components/HomeSearchBar';
 import { useVoiceSearch } from '../../hooks/useVoiceSearch';
 import VoiceListeningModal from '../../components/VoiceListeningModal';
 import ProductCard from '../../components/ProductCard';
+import { getAvailableProductQuantity } from '../../utils/productAvailability';
+import { useAddToWishlistMutation, useGetWishlistQuery, useRemoveFromWishlistMutation } from '../../api/wishlistApi';
 
 const getImageUrl = (img: any): string | undefined => {
   if (!img) return undefined;
@@ -105,8 +107,13 @@ export default function ProductDetailScreen({ route, navigation }: any) {
   // Handle both id and productId from navigation params
   const id = route.params?.productId || route.params?.id; 
   const { data: product, isLoading, isError, refetch } = useGetProductByIdQuery(id, { skip: !id }); 
+  const availableQuantity = product ? getAvailableProductQuantity(product) : 0;
   const dispatch = useDispatch(); 
   const { width } = useWindowDimensions();
+  const { data: wishlist } = useGetWishlistQuery();
+  const [addToWishlist, { isLoading: isAddingToWishlist }] = useAddToWishlistMutation();
+  const [removeFromWishlist, { isLoading: isRemovingFromWishlist }] = useRemoveFromWishlistMutation();
+  const isInWishlist = !!wishlist?.items.some((item) => item.productId === id);
 
   const [qty, setQty] = useState(1); 
   const [currentMediaIndex, setCurrentMediaIndex] = useState(0);
@@ -236,9 +243,10 @@ export default function ProductDetailScreen({ route, navigation }: any) {
     ? Math.round(((product.mrp - product.price) / product.mrp) * 100) : 0; 
   const savings = product.mrp - product.price; 
   const reviews = reviewsData?.reviews || []; 
-  const avgRating = reviews.length 
-    ? (reviews.reduce((s: number, r: any) => s + r.rating, 0) / reviews.length).toFixed(1) 
-    : null; 
+  const reviewTotal = reviewsData?.total ?? reviews.length;
+  const avgRating = reviewTotal > 0
+    ? Number(reviewsData?.averageRating ?? 0).toFixed(1)
+    : null;
 
   // Deterministic pseudo-random number for urgency based on product ID
   const getUrgencyCount = (id: string) => {
@@ -262,13 +270,28 @@ export default function ProductDetailScreen({ route, navigation }: any) {
       title: product.name, 
     }); 
   }; 
+
+  const handleWishlistToggle = async () => {
+    if (!product || isAddingToWishlist || isRemovingFromWishlist) return;
+    try {
+      if (isInWishlist) {
+        await removeFromWishlist(product._id).unwrap();
+        dispatch(showToast('Removed from wishlist'));
+      } else {
+        await addToWishlist(product._id).unwrap();
+        dispatch(showToast('Added to wishlist'));
+      }
+    } catch (error: any) {
+      Alert.alert('Wishlist unavailable', error?.data?.message || 'Please try again.');
+    }
+  };
  
   const handleAddToCart = async () => { 
     // Validate product availability
-    if (!product || product.stock === 0) {
+    if (!product || availableQuantity <= 0) {
       Alert.alert(
         'Unavailable',
-        product?.stock === 0 
+        product && availableQuantity <= 0
           ? 'This product is currently out of stock.' 
           : 'This product is no longer available.',
         [{ text: 'OK' }]
@@ -415,7 +438,20 @@ export default function ProductDetailScreen({ route, navigation }: any) {
   const renderProductInfo = () => (
     <View style={s.productInfo}> 
       {/* Title */}
-      <Text style={s.name}>{product.name}</Text> 
+      <View style={s.titleRow}>
+        <Text style={[s.name, { flex: 1 }]}>{product.name}</Text>
+        <TouchableOpacity
+          style={s.wishlistToggle}
+          onPress={() => void handleWishlistToggle()}
+          disabled={isAddingToWishlist || isRemovingFromWishlist}
+          accessibilityRole="button"
+          accessibilityLabel={isInWishlist ? 'Remove from wishlist' : 'Add to wishlist'}
+        >
+          {(isAddingToWishlist || isRemovingFromWishlist)
+            ? <ActivityIndicator size="small" color={Colors.primary} />
+            : <Ionicons name={isInWishlist ? 'heart' : 'heart-outline'} size={24} color={Colors.primary} />}
+        </TouchableOpacity>
+      </View>
 
       {/* Brand (clickable blue text) — opens the catalog ("the store") */}
       <TouchableOpacity onPress={() => navigation.navigate('Home')}>
@@ -464,9 +500,9 @@ export default function ProductDetailScreen({ route, navigation }: any) {
             <Text style={s.badgeTxt}>FREE Delivery</Text>
           </View>
         )}
-        {product.stock > 0 && product.stock <= 10 && (
+        {availableQuantity > 0 && availableQuantity <= 10 && (
           <View style={[s.badge, s.urgentBadge]}>
-            <Text style={s.urgentBadgeTxt}>Only {product.stock} left</Text>
+            <Text style={s.urgentBadgeTxt}>Only {availableQuantity} left</Text>
           </View>
         )}
       </View>
@@ -490,8 +526,8 @@ export default function ProductDetailScreen({ route, navigation }: any) {
       </View> 
 
       {/* Stock Status - Small Green Text */}
-      {product.stock > 0 ? (
-        <Text style={s.inStock}>In Stock</Text> 
+      {availableQuantity > 0 ? (
+        <Text style={s.inStock}>In Stock ({availableQuantity})</Text>
       ) : (
         <Text style={s.outStock}>Currently unavailable</Text>
       )}
@@ -522,7 +558,7 @@ export default function ProductDetailScreen({ route, navigation }: any) {
                   />
                 ))}
               </View>
-              <Text style={s.reviewCountText}>{reviews.length} ratings</Text>
+              <Text style={s.reviewCountText}>{reviewTotal} ratings</Text>
             </View>
           </View>
         )}
@@ -562,7 +598,7 @@ export default function ProductDetailScreen({ route, navigation }: any) {
               </View>
             ))}
 
-            {reviews.length > 5 && (
+            {reviewTotal > 5 && (
               <TouchableOpacity
                 style={s.seeAllReviews}
                 onPress={() => navigation.navigate('AllReviews', {
@@ -571,7 +607,7 @@ export default function ProductDetailScreen({ route, navigation }: any) {
                 })}
               >
                 <Text style={s.seeAllReviewsTxt}>
-                  See all {reviews.length} reviews
+                  See all {reviewTotal} reviews
                 </Text>
               </TouchableOpacity>
             )}
@@ -655,7 +691,7 @@ export default function ProductDetailScreen({ route, navigation }: any) {
       </ScrollView>
  
       {/* Sticky Bottom Bar - Amazon Style */}
-      {product.stock > 0 ? ( 
+      {availableQuantity > 0 ? (
         <View style={s.footer}> 
           <View style={s.qtyRow}> 
             <TouchableOpacity 
@@ -667,7 +703,7 @@ export default function ProductDetailScreen({ route, navigation }: any) {
             <Text style={s.qty}>{qty}</Text> 
             <TouchableOpacity 
               style={s.qtyBtn} 
-              onPress={() => setQty(q => Math.min(product.stock, q + 1))} 
+              onPress={() => setQty(q => Math.min(availableQuantity, q + 1))}
             > 
               <Text style={s.qtyBtnTxt}>+</Text> 
             </TouchableOpacity> 
@@ -705,6 +741,8 @@ export default function ProductDetailScreen({ route, navigation }: any) {
 } 
  
 const s = StyleSheet.create({ 
+  titleRow: { flexDirection: 'row', alignItems: 'center' },
+  wishlistToggle: { width: 42, height: 42, marginLeft: 8, alignItems: 'center', justifyContent: 'center' },
   container: { 
     flex: 1, 
     backgroundColor: '#FFFFFF',
@@ -1152,4 +1190,4 @@ const s = StyleSheet.create({
     fontSize: 14,
     fontWeight: '600',
   },
-}); 
+});

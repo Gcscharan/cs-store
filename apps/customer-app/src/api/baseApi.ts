@@ -24,12 +24,7 @@ const getRawUrl = (): string => {
   
   // If explicit URL provided, use it
   if (envUrl) {
-    console.log("🌐 BASE_URL CONFIG:", {
-      source: 'EXPO_PUBLIC_API_URL',
-      url: envUrl,
-      isDevice: Device?.isDevice,
-      platform: Platform?.OS,
-    });
+    if (__DEV__) console.log('[API] Using configured endpoint', { isDevice: Device?.isDevice, platform: Platform?.OS });
     return envUrl;
   }
 
@@ -45,18 +40,11 @@ const getRawUrl = (): string => {
   const hostname = 'GCSCharans-MacBook-Air.local';
   const fallbackUrl = `http://${hostname}:5002/api`;
   
-  console.log("🌐 BASE_URL CONFIG:", {
-    source: 'fallback (.local) [DEV ONLY]',
-    url: fallbackUrl,
-    isDevice: Device?.isDevice,
-    platform: Platform?.OS,
-  });
+  if (__DEV__) console.log('[API] Using development fallback endpoint', { isDevice: Device?.isDevice, platform: Platform?.OS });
   return fallbackUrl;
 };
 
 export const BASE_URL = getRawUrl();
-
-console.log("🔥 FINAL API BASE URL (Axios):", BASE_URL);
 
 const baseQuery = axiosBaseQuery({ baseUrl: BASE_URL });
 
@@ -69,7 +57,7 @@ const baseQueryWithReauth: BaseQueryFn<
 
   if (result.error && result.error.status === 401) {
     // Try to get a new token
-    console.log('🔐 [Auth] 401 detected, attempting token refresh...');
+    if (__DEV__) console.log('[Auth] 401 detected; attempting token refresh');
     
     try {
       const refreshToken = await storage.getItem('refreshToken');
@@ -81,7 +69,7 @@ const baseQueryWithReauth: BaseQueryFn<
         });
 
         if (refreshResult.data && refreshResult.data.accessToken) {
-          console.log('✅ [Auth] Token refreshed successfully');
+          if (__DEV__) console.log('[Auth] Token refreshed successfully');
           
           const { accessToken, refreshToken: newRefreshToken } = refreshResult.data;
           
@@ -108,7 +96,8 @@ const baseQueryWithReauth: BaseQueryFn<
         api.dispatch({ type: 'auth/logout' });
       }
     } catch (refreshError) {
-      console.error('❌ [Auth] Token refresh failed with error:', refreshError);
+      // Axios errors may include request config/body, including the submitted refresh token.
+      console.error('[Auth] Token refresh failed', refreshError instanceof Error ? refreshError.name : 'UnknownError');
       await storage.removeItem('accessToken');
       await storage.removeItem('refreshToken');
       api.dispatch({ type: 'auth/logout' });
@@ -152,6 +141,8 @@ export const baseApi = createApi({
     'AdminSettings',
     'Pincode',
     'Earnings',
+    'SupportRequests',
+    'Wishlist',
   ],
   endpoints: () => ({}),
 });

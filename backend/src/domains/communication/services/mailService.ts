@@ -145,7 +145,7 @@ export const sendOTPEmail = async (email: string, otp: string): Promise<void> =>
   `;
 
   logger.info(`📧 Sending OTP email to: ${email}`);
-  logger.info(`🔑 OTP: ${otp} (valid for 10 minutes)`);
+  logger.info("Sending OTP email", { expiresInMinutes: 10 });
 
   await sendEmail({
     to: email,

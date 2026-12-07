@@ -10,7 +10,7 @@
  *                                → release stale locks so the dispatcher reclaims them.
  *   2. Stuck push receipts     — pending receipts long overdue for a poll
  *                                → reset checkAfter so the receipt worker retries.
- *   3. Growing dead letters    — DEAD_LETTER/FAILED accumulating over threshold
+ *   3. Growing terminal failures — DEAD_LETTER/FAILED accumulating over threshold
  *                                → escalate (needs human/eng attention).
  *   4. Redis unavailable       — unread-count cache backend down
  *                                → escalate; reads already fall back to Mongo.
@@ -85,7 +85,9 @@ async function detectDeadLetters(): Promise<Detection> {
   // not keep paging on-call. Operators triage the recent window.
   const since = new Date(Date.now() - DEAD_LETTER_WINDOW_MS);
   const count = await OutboxEvent.countDocuments({
-    status: "DEAD_LETTER",
+    // FAILED is also terminal in the dispatcher when maxAttempts is reached.
+    // Alert on both terminal outcomes so exhausted events are not invisible.
+    status: { $in: ["DEAD_LETTER", "FAILED"] },
     updatedAt: { $gte: since },
   });
   return { type: "dead_letters", detected: count >= DEAD_LETTER_ALERT_THRESHOLD, detail: { count, windowHours: DEAD_LETTER_WINDOW_MS / 3_600_000 } };

@@ -118,7 +118,6 @@ const OnboardingForm: React.FC = () => {
     setOtpError("");
     
     try {
-      console.log("🔍 Checking if phone exists:", formData.phone.trim());
       // First, check if phone number already exists in database
       const checkResponse = await fetch(toApiUrl("/auth/check-phone"), {
         method: "POST",
@@ -131,7 +130,6 @@ const OnboardingForm: React.FC = () => {
       });
 
       const checkData = await checkResponse.json();
-      console.log("📱 Phone check result:", checkData);
 
       if (checkResponse.ok && checkData.exists) {
         const errorMsg = "This phone number is already registered with another account. Please use a different number or sign in.";
@@ -142,7 +140,6 @@ const OnboardingForm: React.FC = () => {
         return;
       }
 
-      console.log("📤 Sending OTP for phone:", formData.phone.trim());
       // Create OTP in "signup" type for onboarding finalization
       const response = await fetch(
         toApiUrl("/auth/send-otp?mode=signup"),
@@ -158,22 +155,17 @@ const OnboardingForm: React.FC = () => {
       );
 
       const data = await response.json();
-      console.log("📨 OTP response:", { status: response.status, data });
-
       if (!response.ok) {
         const errorMsg = data.message || data.error || "Failed to send OTP. Please try again.";
-        console.error("❌ OTP send failed:", errorMsg);
         setOtpError(errorMsg);
         return;
       }
 
       // OTP sent successfully
-      console.log("✅ OTP sent successfully");
       setOtpSent(true);
       setOtpCooldown(60);
       success("OTP Sent", "A 6-digit OTP has been sent to your mobile number.");
     } catch (error) {
-      console.error("❌ OTP send error:", error);
       setOtpError(error instanceof Error ? error.message : "Failed to send OTP. Please try again.");
     } finally {
       setIsSendingOtp(false);
@@ -260,9 +252,6 @@ const OnboardingForm: React.FC = () => {
       return;
     }
 
-    console.log("Access token exists:", !!tokens.accessToken);
-    console.log("Token preview:", tokens.accessToken?.substring(0, 20) + "...");
-
     setIsSubmitting(true);
 
     try {
@@ -283,7 +272,6 @@ const OnboardingForm: React.FC = () => {
 
       if (!response.ok) {
         if (response.status === 401) {
-          console.error("401 Unauthorized - Token may be expired or invalid");
           showError(
             "Session Expired", 
             "Your session has expired. Please log in again."
@@ -295,7 +283,6 @@ const OnboardingForm: React.FC = () => {
         
         // Handle phone number already registered error specifically
         if (response.status === 400 && data.error?.includes("phone number is already registered")) {
-          console.error("Phone number already registered:", formData.phone);
           setErrors(prev => ({
             ...prev,
             phone: "This phone number is already associated with another account."
@@ -305,7 +292,6 @@ const OnboardingForm: React.FC = () => {
         
         // Handle other 400 errors that might indicate phone number conflicts
         if (response.status === 400 && data.error?.toLowerCase().includes("phone")) {
-          console.error("Phone number error:", data.error);
           setErrors(prev => ({
             ...prev,
             phone: "This phone number is already associated with another account."
@@ -315,7 +301,6 @@ const OnboardingForm: React.FC = () => {
         
         // Handle 409 conflict status (common for duplicate resources)
         if (response.status === 409) {
-          console.error("Conflict error - likely duplicate phone number:", data.error);
           setErrors(prev => ({
             ...prev,
             phone: "This phone number is already associated with another account."
@@ -335,7 +320,6 @@ const OnboardingForm: React.FC = () => {
       success("Profile Completed", "Welcome to Vyapara Setu! Your account is ready.");
       navigate("/dashboard", { replace: true });
     } catch (error) {
-      console.error("Profile completion error:", error);
       showError(
         "Profile Completion Failed", 
         error instanceof Error ? error.message : "Please try again."

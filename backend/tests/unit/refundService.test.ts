@@ -1,7 +1,7 @@
 import { RefundRequest } from "../../src/domains/payments/models/RefundRequest";
 import { PaymentIntent } from "../../src/domains/payments/models/PaymentIntent";
 import { appendLedgerEntry } from "../../src/domains/payments/services/ledgerService";
-import { createRefundRequestInternal } from "../../src/domains/payments/refunds/refundService";
+import { createRefundRequestInternal, markRefundFailed } from "../../src/domains/payments/refunds/refundService";
 
 async function seedPaidOrderWithCapturedPayment(args: {
   capturedAmount: number;
@@ -194,6 +194,40 @@ describe("Refund service (Phase 2)", () => {
     ).rejects.toMatchObject({ message: "OVER_REFUND", statusCode: 409 });
 
     expect(await RefundRequest.countDocuments({ orderId: order._id })).toBe(2);
+  });
+
+  it("releases the reserved amount of a failed partial refund so the remaining balance can be retried", async () => {
+    const { order, pi } = await seedPaidOrderWithCapturedPayment({
+      capturedAmount: 100,
+      paymentIntentIdempotencyKey: "refund_failed_partial_pi",
+      captureDedupeKey: "cap:refund_failed_partial_pi",
+    });
+
+    const failedAttempt = await createRefundRequestInternal({
+      orderId: String(order._id),
+      paymentIntentId: String(pi._id),
+      amount: 40,
+      currency: "INR",
+      reason: "partial refund",
+      idempotencyKey: "refund_failed_partial_attempt",
+    });
+    await markRefundFailed({ refundRequestId: failedAttempt.refundRequestId, reason: "provider rejected" });
+
+    // FAILED requests do not reserve captured funds; this verifies recovery
+    // without calling a payment provider or treating the failed attempt as paid.
+    const retry = await createRefundRequestInternal({
+      orderId: String(order._id),
+      paymentIntentId: String(pi._id),
+      amount: 100,
+      currency: "INR",
+      reason: "replacement refund request",
+      idempotencyKey: "refund_failed_partial_retry",
+    });
+
+    expect(retry.created).toBe(true);
+    expect(retry.status).toBe("REQUESTED");
+    expect(await RefundRequest.countDocuments({ orderId: order._id, status: "FAILED" })).toBe(1);
+    expect(await RefundRequest.countDocuments({ orderId: order._id, status: "REQUESTED" })).toBe(1);
   });
 
   it("rejects a single over-refund attempt", async () => {

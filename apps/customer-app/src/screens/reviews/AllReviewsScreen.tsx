@@ -20,6 +20,7 @@ import {
   Review,
 } from '../../api/reviewsApi';
 import type { RootState } from '../../store';
+import { hasMoreReviewPages, mergeReviewPage } from '../../utils/reviewResponse';
 
 const FILTER_OPTIONS = [
   { label: 'All', value: 0 },
@@ -115,7 +116,7 @@ export default function AllReviewsScreen({ route, navigation }: any) {
   const [allReviews, setAllReviews] = useState<Review[]>([]);
   const LIMIT = 15;
 
-  const { data, isLoading, isFetching, refetch, error } = useGetProductReviewsQuery({
+  const { currentData: data, isLoading, isFetching, refetch, error } = useGetProductReviewsQuery({
     productId,
     page,
     limit: LIMIT,
@@ -126,15 +127,13 @@ export default function AllReviewsScreen({ route, navigation }: any) {
   // Accumulate reviews across pages
   React.useEffect(() => {
     if (data?.reviews) {
-      if (page === 1) {
-        setAllReviews(data.reviews);
-      } else {
-        setAllReviews((prev) => [...prev, ...data.reviews]);
-      }
+      setAllReviews((prev) => {
+        return mergeReviewPage(prev, data.reviews, page);
+      });
     }
   }, [data, page]);
 
-  const hasMore = data ? allReviews.length < data.total : false;
+  const hasMore = data ? hasMoreReviewPages(allReviews.length, data.total) : false;
 
   const filteredReviews = useMemo(() => {
     if (filterRating === 0) return allReviews;
@@ -142,10 +141,10 @@ export default function AllReviewsScreen({ route, navigation }: any) {
   }, [allReviews, filterRating]);
 
   const handleLoadMore = useCallback(() => {
-    if (hasMore && !isFetching && filterRating === 0) {
+    if (hasMore && !isFetching) {
       setPage((p) => p + 1);
     }
-  }, [hasMore, isFetching, filterRating]);
+  }, [hasMore, isFetching]);
 
   const handleRefresh = useCallback(() => {
     setPage(1);
@@ -291,7 +290,7 @@ export default function AllReviewsScreen({ route, navigation }: any) {
       <Text style={s.listHeading}>
         {filterRating === 0
           ? `All ${data?.total ?? allReviews.length} reviews`
-          : `${filteredReviews.length} reviews with ${filterRating} star`}
+          : `${filteredReviews.length} loaded reviews with ${filterRating} star`}
       </Text>
     </View>
   );

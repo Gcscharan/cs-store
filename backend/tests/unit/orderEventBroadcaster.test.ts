@@ -102,7 +102,10 @@ describe("OrderEventBroadcaster", () => {
       expect(mockEmitStatusChanged).toHaveBeenCalledTimes(1);
       expect(mockEmitStatusChanged).toHaveBeenCalledWith(
         expect.objectContaining({
-          order,
+          order: expect.objectContaining({
+            _id: order._id,
+            orderStatus: "PICKED_UP",
+          }),
           previousStatus: "ASSIGNED",
           options: expect.objectContaining({
             codCollected: false,

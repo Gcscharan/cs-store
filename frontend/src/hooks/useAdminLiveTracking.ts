@@ -53,6 +53,7 @@ export const useAdminLiveTracking = (params: Params) => {
 
   const [isConnected, setIsConnected] = useState(false);
   const [location, setLocation] = useState<AdminLiveDriverLocation | null>(null);
+  const [locationFilterKey, setLocationFilterKey] = useState<string | null>(null);
 
   const filterKey = useMemo(() => {
     const d = String(driverId || "");
@@ -104,6 +105,9 @@ export const useAdminLiveTracking = (params: Params) => {
       if (!d || !r) return;
       if (driverId && d !== String(driverId)) return;
       if (routeId && r !== String(routeId)) return;
+      const lat = Number(p.lat);
+      const lng = Number(p.lng);
+      if (p?.lat == null || p?.lng == null || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
 
       const receivedAt = Date.now();
       lastReceiveAtRef.current = receivedAt;
@@ -111,14 +115,15 @@ export const useAdminLiveTracking = (params: Params) => {
       const next: AdminLiveDriverLocation = {
         driverId: d,
         routeId: r,
-        lat: Number(p.lat),
-        lng: Number(p.lng),
+        lat,
+        lng,
         lastUpdatedAt: new Date(receivedAt).toISOString(),
         stale: false,
       };
 
       locationRef.current = next;
       setLocation(next);
+      setLocationFilterKey(`${d}::${r}`);
     };
 
     socket.on("driver:location:update", onLocation);
@@ -136,11 +141,18 @@ export const useAdminLiveTracking = (params: Params) => {
     if (!enabled || !d || !r) return;
 
     const key = `${d}::${r}`;
+    // The prior route's driver coordinates must not appear while this route's
+    // seed or first live event is still loading.
+    if (locationFilterKey !== key) {
+      locationRef.current = null;
+      setLocation(null);
+      setLocationFilterKey(null);
+    }
     if (seedAppliedRef.current === key) return;
 
     const seedTs = seed?.lastUpdatedAt ? new Date(seed.lastUpdatedAt).getTime() : null;
-    if (!seed || !Number.isFinite(seed.lat) || !Number.isFinite(seed.lng) || !seedTs) {
-      seedAppliedRef.current = key;
+    if (!seed) return;
+    if (!Number.isFinite(seed.lat) || !Number.isFinite(seed.lng) || Math.abs(seed.lat) > 90 || Math.abs(seed.lng) > 180 || !seedTs) {
       return;
     }
 
@@ -156,6 +168,7 @@ export const useAdminLiveTracking = (params: Params) => {
 
     locationRef.current = next;
     setLocation(next);
+    setLocationFilterKey(key);
 
     seedAppliedRef.current = key;
   }, [enabled, driverId, routeId, seed, staleAfterMs, filterKey]);
@@ -181,6 +194,6 @@ export const useAdminLiveTracking = (params: Params) => {
 
   return {
     isConnected,
-    location,
+    location: enabled && locationFilterKey === filterKey ? location : null,
   };
 };

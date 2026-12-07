@@ -33,13 +33,12 @@ jest.mock("../../../src/models/User", () => ({
   },
 }));
 
-// Mock multi-device token registry (cleanup target)
-jest.mock("../../../src/models/UserDeviceToken", () => ({
-  __esModule: true,
-  default: {
-    find: jest.fn(() => ({ select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]) }) })),
-    deleteOne: jest.fn().mockResolvedValue({ deletedCount: 1 }),
-  },
+// Mock the active PostgreSQL multi-device token repository.
+jest.mock("../../../src/postgres/userDeviceTokens", () => ({
+  registerDeviceToken: jest.fn().mockResolvedValue(undefined),
+  readDeviceTokens: jest.fn().mockResolvedValue([]),
+  removeDeviceToken: jest.fn().mockResolvedValue(undefined),
+  removeUserDeviceTokens: jest.fn().mockResolvedValue(undefined),
 }));
 
 // Mock push receipt model (recorded on ok tickets)
@@ -63,8 +62,9 @@ jest.mock("../../../src/utils/logger", () => ({
 const mockFindById = User.findById as jest.Mock;
 const mockFindByIdAndUpdate = (User as any).findByIdAndUpdate as jest.Mock;
 const mockUserUpdateOne = (User as any).updateOne as jest.Mock;
-import UserDeviceToken from "../../../src/models/UserDeviceToken";
-const mockDeviceDeleteOne = (UserDeviceToken as any).deleteOne as jest.Mock;
+import { removeDeviceToken } from "../../../src/postgres/userDeviceTokens";
+const mockRemoveDeviceToken = removeDeviceToken as jest.Mock;
+import { logger } from "../../../src/utils/logger";
 
 describe("PushGateway", () => {
   beforeEach(() => {
@@ -120,6 +120,7 @@ describe("PushGateway", () => {
 
       // Should not throw
       await expect(_cleanupInvalidToken("user123")).resolves.toBeUndefined();
+      expect(JSON.stringify(jest.mocked(logger).error.mock.calls)).not.toContain("user123");
     });
   });
 
@@ -147,7 +148,7 @@ describe("PushGateway", () => {
     });
 
     it("should cleanup token and resolve on DeviceNotRegistered error", async () => {
-      mockDeviceDeleteOne.mockResolvedValue({ deletedCount: 1 });
+      mockRemoveDeviceToken.mockResolvedValue(undefined);
       mockUserUpdateOne.mockResolvedValue({ modifiedCount: 0 });
 
       const resolves: jest.Mock[] = [];
@@ -168,7 +169,7 @@ describe("PushGateway", () => {
       await _processTickets(batch, tickets);
 
       // Should remove ONLY the offending device token from the registry
-      expect(mockDeviceDeleteOne).toHaveBeenCalledWith({ token: "ExponentPushToken[test]" });
+      expect(mockRemoveDeviceToken).toHaveBeenCalledWith("ExponentPushToken[test]");
       // And clear the legacy field only if it matches that token (scoped)
       expect(mockUserUpdateOne).toHaveBeenCalledWith(
         { _id: "user-bad-token", expoPushToken: "ExponentPushToken[test]" },
@@ -345,7 +346,7 @@ describe("PushGateway", () => {
       expect(resolves[0]).toHaveBeenCalled();
       // user2 - DeviceNotRegistered → resolve (graceful), token cleaned from registry
       expect(resolves[1]).toHaveBeenCalled();
-      expect(mockDeviceDeleteOne).toHaveBeenCalledWith({ token: "ExponentPushToken[test]" });
+      expect(mockRemoveDeviceToken).toHaveBeenCalledWith("ExponentPushToken[test]");
       // user3 - MessageTooBig → reject
       expect(rejects[2]).toHaveBeenCalled();
     });

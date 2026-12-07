@@ -9,6 +9,7 @@ import { useNavigate } from "react-router-dom";
 import { useCartFeedback } from "../contexts/CartFeedbackContext";
 import OptimizedImage from "./OptimizedImage";
 import { useLanguage } from "../contexts/LanguageContext";
+import { getAvailableProductQuantity } from "../utils/productAvailability";
 
 interface Product {
   _id: string;
@@ -29,6 +30,8 @@ interface Product {
   price: number;
   mrp?: number;
   stock: number;
+  reservedStock?: number;
+  availableStock?: number;
   weight: number;
   images: {
     variants: { micro: string; thumb: string; small: string; medium: string; large: string; original: string };
@@ -75,12 +78,13 @@ const ProductCard = memo(({ product, onQuickView, disableInitialAnimation = fals
   
   const translatedName = getTranslatedName();
   const translatedDescription = getTranslatedDescription();
+  const availableQuantity = getAvailableProductQuantity(product);
   
   // Cart feedback
   const { triggerGlobalConfirmation } = useCartFeedback();
 
   const handleAddToCart = async () => {
-    if (product.stock === 0) return;
+    if (availableQuantity <= 0) return;
 
     // Check if user is authenticated
     if (!auth.isAuthenticated) {
@@ -193,7 +197,7 @@ const ProductCard = memo(({ product, onQuickView, disableInitialAnimation = fals
           </div>
         )}
         <div className="absolute inset-0 bg-black bg-opacity-10 group-hover:bg-opacity-0 transition-opacity duration-300"></div>
-        {product.stock === 0 && (
+        {availableQuantity <= 0 && (
           <div className="absolute inset-0 bg-black bg-opacity-50 flex items-center justify-center">
             <span className="text-white font-semibold">{t("product.outOfStock")}</span>
           </div>
@@ -231,8 +235,8 @@ const ProductCard = memo(({ product, onQuickView, disableInitialAnimation = fals
 
         {/* Stock Status */}
         <div className="text-sm text-gray-600 mb-3">
-          {product.stock > 0 ? (
-            <span className="text-green-600">{product.stock} {t("product.inStock")}</span>
+          {availableQuantity > 0 ? (
+            <span className="text-green-600">{availableQuantity} {t("product.inStock")}</span>
           ) : (
             <span className="text-red-600">{t("product.outOfStock")}</span>
           )}
@@ -242,7 +246,7 @@ const ProductCard = memo(({ product, onQuickView, disableInitialAnimation = fals
         <div className="flex gap-2">
           <button
             onClick={handleAddToCart}
-            disabled={product.stock === 0 || isAddingToCart}
+            disabled={availableQuantity <= 0 || isAddingToCart}
             className="flex-1 bg-blue-600 text-white py-2 px-4 rounded-md hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed transition-colors"
           >
             {isAddingToCart ? `${t("common.loading")}` : t("product.addToCart")}

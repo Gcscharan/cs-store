@@ -1,12 +1,13 @@
 /**
  * Metrics API — Production Dashboard Data
  * 
- * GET /internal/metrics → payment success rate, checkout conversion, socket connections
+ * GET /internal/metrics → admin-only payment, checkout and order metrics
  */
 
 import { Router, Request, Response } from "express";
 import mongoose from "mongoose";
 import { logger } from "../utils/logger";
+import { authenticateToken, requireRole } from "../middleware/auth";
 
 const router = Router();
 
@@ -90,7 +91,7 @@ async function computeMetrics() {
   };
 }
 
-router.get("/metrics", async (req: Request, res: Response) => {
+router.get("/metrics", authenticateToken, requireRole(["admin"]), async (req: Request, res: Response) => {
   try {
     if (cachedMetrics && Date.now() - cacheTimestamp < CACHE_TTL_MS) {
       return res.json({ ...cachedMetrics, cached: true });

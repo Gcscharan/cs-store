@@ -53,9 +53,7 @@ export const openRazorpayCheckout = async (args: {
 }): Promise<void> => {
   const token = await ensureAccessTokenFresh(2 * 60_000);
   if (!token) {
-    console.info("[CHECKOUT][PAYMENT_BLOCKED_TOKEN_EXPIRED]", {
-      orderId: String(args.orderId || ""),
-    });
+    console.info("[CHECKOUT][PAYMENT_BLOCKED_TOKEN_EXPIRED]");
     throw new Error("Session expired");
   }
 
@@ -64,20 +62,9 @@ export const openRazorpayCheckout = async (args: {
     throw new Error("Failed to load payment gateway");
   }
 
-  console.info("[FRONTEND][RAZORPAY_OPEN_INIT]", {
-    orderId: String(args.orderId || ""),
-  });
+  console.info("[FRONTEND][RAZORPAY_OPEN_INIT]");
 
   const upiId = String(args.upiId || args.prefill?.vpa || "").trim();
-
-  const maskUpiId = (v: string): string => {
-    const s = String(v || "").trim();
-    const at = s.indexOf("@");
-    if (at <= 1) return s ? "***" : "";
-    const local = s.slice(0, at);
-    const domain = s.slice(at + 1);
-    return `${local[0]}***@${domain}`;
-  };
 
   const options: any = {
     key: args.key,
@@ -88,7 +75,6 @@ export const openRazorpayCheckout = async (args: {
     handler: (response: any) => {
       console.info("[FRONTEND][HANDLER_CALLED]", {
         source: "razorpayHandler",
-        orderId: String(args.orderId || ""),
       });
       void args.onSuccess(response);
     },
@@ -106,24 +92,14 @@ export const openRazorpayCheckout = async (args: {
     options.prefill = { ...(options.prefill || {}), vpa: upiId };
   }
 
-  console.info("[FRONTEND][RAZORPAY_OPTIONS]", {
-    orderId: String(args.orderId || ""),
-    method: options.method,
-    upi: options.upi ? { ...options.upi, vpa: maskUpiId(String(options.upi?.vpa || "")) } : undefined,
-    prefill: options.prefill ? { ...options.prefill, vpa: maskUpiId(String(options.prefill?.vpa || "")) } : undefined,
+  // Payment options include customer PII and may contain a complete VPA. Keep
+  // client diagnostics limited to non-sensitive routing metadata.
+  console.info("[FRONTEND][RAZORPAY_OPTIONS_READY]", {
+    method: upiId ? "upi_collect" : "gateway_default",
   });
 
-  console.info("[AUDIT][RAZORPAY_OPTIONS]", {
-    method: options.method,
-    upi: options.upi ? { ...options.upi, vpa: maskUpiId(String(options.upi?.vpa || "")) } : undefined,
-    prefill: options.prefill ? { ...options.prefill, vpa: maskUpiId(String(options.prefill?.vpa || "")) } : undefined,
-  });
-
-  console.log("[CHECK-3] Razorpay options prepared", options);
-  console.log("[CHECK-3] new Razorpay(options) about to execute");
   const rzp = new (window as any).Razorpay(options);
   (window as any).__razorpayInstance = rzp;
-  console.log("[CHECK-3] new Razorpay(options) executed", { hasRzp: !!rzp });
   if (typeof rzp?.on === "function") {
     rzp.on("payment.failed", (resp: any) => {
       args.onPaymentFailure({ reason: "GATEWAY_ERROR", gatewayResponse: resp });
@@ -133,9 +109,7 @@ export const openRazorpayCheckout = async (args: {
   console.info("[AUDIT][RAZORPAY_OPEN_CALLED]");
   console.log("[CHECK-4] Razorpay.open() about to be called");
   rzp.open();
-  console.info("[FRONTEND][RAZORPAY_OPENED]", {
-    orderId: String(args.orderId || ""),
-  });
+  console.info("[FRONTEND][RAZORPAY_OPENED]");
   console.log("[CHECK-4] Razorpay.open() called");
 };
 

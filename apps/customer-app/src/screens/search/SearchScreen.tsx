@@ -19,6 +19,7 @@ import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import { Colors } from '../../constants/colors';
 import { useGetProductsQuery, useLazySearchProductsQuery, useGetCategoriesQuery } from '../../api/productsApi';
+import { resolveSearchDisplayProducts } from '../../utils/searchResponse';
 import type { HomeNavigationProp, HomeStackParamList } from '../../navigation/types';
 import type { Product } from '../../types';
 import { SmartImage } from '../../components/SmartImage';
@@ -98,6 +99,8 @@ const SearchScreen: React.FC = () => {
 
   const [searchQuery, setSearchQuery] = useState(initialQuery);
   const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const pageSize = 12;
   const [filters, setFilters] = useState<FilterState>({
     minPrice: 0,
     maxPrice: 50000,
@@ -109,8 +112,7 @@ const SearchScreen: React.FC = () => {
   const [isFilterVisible, setIsFilterVisible] = useState(false);
   const [filterMode, setFilterMode] = useState<'filter' | 'sort'>('filter');
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
-  const [previousProducts, setPreviousProducts] = useState<any[]>([]);
-  
+
   // 🚀 NEW: Voice-to-Cart State
   const [showVoiceConfirmation, setShowVoiceConfirmation] = useState(false);
   const [resolvedItems, setResolvedItems] = useState<ResolvedItem[]>([]);
@@ -120,7 +122,7 @@ const SearchScreen: React.FC = () => {
   const { data: catData } = useGetCategoriesQuery();
   const categories = catData?.categories || [];
 
-  const [triggerSearch, { data: searchResults, isLoading, isFetching, error }] = useLazySearchProductsQuery();
+  const [triggerSearch, { currentData: searchResults, isLoading, isFetching, error }] = useLazySearchProductsQuery();
 
   const lastQueryRef = React.useRef('');
 
@@ -167,53 +169,38 @@ const SearchScreen: React.FC = () => {
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedQuery]);
+
   // Trigger API search when debounced query or filters change
   useEffect(() => {
     if (debouncedQuery) {
       triggerSearch({
         q: debouncedQuery,
+        page,
+        limit: pageSize,
         ...filters,
       }, true);
       addRecentSearch(debouncedQuery).then(setRecentSearches);
     }
-  }, [debouncedQuery, filters, triggerSearch]);
+  }, [debouncedQuery, filters, page, triggerSearch]);
 
-  // Keep track of previous products to avoid flickering during filter changes
-  useEffect(() => {
-    if (searchResults?.products) {
-      setPreviousProducts(searchResults.products);
-    }
-  }, [searchResults]);
-
-  // Merge Local + API results with non-blocking fetch support
+  // Only show locally-filtered products while a new query is waiting for the
+  // debounce. Once a request is issued, the server result (including an empty
+  // page or an error) is authoritative: local name-only filtering would ignore
+  // category, price, rating, sellability, and pagination constraints.
   const products = useMemo(() => {
-    // If fetching and we have previous results, show them (non-blocking)
-    if (isFetching && previousProducts.length > 0) {
-      return previousProducts;
-    }
-
-    if (!searchQuery.trim()) return [];
-
-    const apiItems = searchResults?.products || [];
-
-    if (apiItems.length > 0 && debouncedQuery === searchQuery.trim()) {
-      return apiItems;
-    }
-
-    // Instant local filtering while waiting for API
-    const local = allProducts?.products?.filter(p => 
-      p.name.toLowerCase().includes(searchQuery.toLowerCase())
-    ) || [];
-
-    return local.sort((a, b) => {
-      const aName = a.name.toLowerCase();
-      const bName = b.name.toLowerCase();
-      const q = searchQuery.toLowerCase();
-      if (aName.startsWith(q) && !bName.startsWith(q)) return -1;
-      if (!aName.startsWith(q) && bName.startsWith(q)) return 1;
-      return 0;
-    }).slice(0, 12);
-  }, [searchResults, searchQuery, debouncedQuery, allProducts, isFetching, previousProducts]);
+    return resolveSearchDisplayProducts({
+      query: searchQuery,
+      debouncedQuery,
+      currentResults: searchResults,
+      catalogProducts: allProducts?.products,
+      isFetching,
+      isLoading,
+      hasError: Boolean(error),
+    });
+  }, [searchResults, searchQuery, debouncedQuery, allProducts, isFetching, isLoading, error]);
 
   const activeFiltersCount = useMemo(() => {
     let count = 0;
@@ -259,6 +246,7 @@ const SearchScreen: React.FC = () => {
     }
 
     if (hasChanged) {
+      setPage(1);
       setFilters(newFilters);
     }
   };
@@ -268,6 +256,7 @@ const SearchScreen: React.FC = () => {
   }, [handleProductPress]);
 
   const clearAllFilters = useCallback(() => {
+    setPage(1);
     setFilters({
       minPrice: 0,
       maxPrice: 50000,
@@ -698,6 +687,21 @@ const SearchScreen: React.FC = () => {
         columnWrapperStyle={styles.columnWrapper}
         contentContainerStyle={styles.listContent}
         ListEmptyComponent={renderEmpty}
+        ListFooterComponent={() => {
+          const totalPages = Math.ceil((searchResults?.total || 0) / pageSize);
+          if (!debouncedQuery || totalPages <= 1) return null;
+          return (
+            <View style={styles.pagination}>
+              <TouchableOpacity disabled={page <= 1 || isFetching} onPress={() => setPage(value => Math.max(1, value - 1))} style={[styles.pageButton, (page <= 1 || isFetching) && styles.pageButtonDisabled]}>
+                <Text style={styles.pageButtonText}>Previous</Text>
+              </TouchableOpacity>
+              <Text style={styles.pageLabel}>{page} / {totalPages}</Text>
+              <TouchableOpacity disabled={page >= totalPages || isFetching} onPress={() => setPage(value => Math.min(totalPages, value + 1))} style={[styles.pageButton, (page >= totalPages || isFetching) && styles.pageButtonDisabled]}>
+                <Text style={styles.pageButtonText}>Next</Text>
+              </TouchableOpacity>
+            </View>
+          );
+        }}
         initialNumToRender={8}
         maxToRenderPerBatch={8}
         windowSize={5}
@@ -746,6 +750,11 @@ const styles = StyleSheet.create({
     padding: 4,
   },
   listContent: { padding: 16, paddingBottom: 40 },
+  pagination: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', paddingVertical: 16, gap: 16 },
+  pageButton: { backgroundColor: Colors.primary, borderRadius: 8, paddingHorizontal: 14, paddingVertical: 9 },
+  pageButtonDisabled: { opacity: 0.45 },
+  pageButtonText: { color: Colors.white, fontWeight: '700' },
+  pageLabel: { color: Colors.textPrimary, fontWeight: '600' },
   columnWrapper: { justifyContent: 'space-between', marginBottom: 16 },
   productCard: {
     width: COLUMN_WIDTH,

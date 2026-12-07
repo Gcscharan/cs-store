@@ -28,6 +28,7 @@ export interface IProduct extends Document {
   status?: 'draft' | 'published';
   deletedAt?: Date | null;
   images: {
+    mediaId?: string;
     publicId?: string;
     variants?: {
       micro?: string;
@@ -123,7 +124,13 @@ const ProductSchema = new Schema<IProduct>(
       min: [0.01, "Price per unit must be greater than 0"],
       validate: {
         validator: function(this: any, value: number) {
-          return value <= this.price;
+          const update = typeof this?.getUpdate === "function" ? this.getUpdate() : undefined;
+          const updatedFields = update?.$set || update || {};
+          const basePrice = updatedFields.price ?? (typeof this?.get === "function" ? this.get("price") : undefined) ?? this.price;
+          // Route handlers validate PPU-only changes against the persisted price
+          // before the atomic write. Mongoose query validators only expose fields
+          // present in that update document.
+          return basePrice === undefined || value <= Number(basePrice);
         },
         message: "Price per unit ({VALUE}) cannot exceed base price"
       },
@@ -180,6 +187,7 @@ const ProductSchema = new Schema<IProduct>(
     },
     images: [
       {
+        mediaId: { type: String },
         publicId: { type: String },
         variants: {
           micro: { type: String },
@@ -212,6 +220,8 @@ const ProductSchema = new Schema<IProduct>(
     ],
     sku: {
       type: String,
+      trim: true,
+      set: (value: unknown) => typeof value === "string" ? (value.trim().toUpperCase() || undefined) : value,
       unique: true,
       sparse: true,
     },

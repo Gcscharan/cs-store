@@ -13,19 +13,19 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigation } from '@react-navigation/native';
 import { Colors } from '../../constants/colors';
-import { useGetCartQuery, useRemoveFromCartMutation, useUpdateCartItemMutation } from '../../api/cartApi';
-import { useGetAddressesQuery } from '../../api/addressesApi';
+import { useGetCartQuery, useRemoveFromCartMutation, useUpdateCartItemMutation, type CartResponse } from '../../api/cartApi';
+import { useGetAddressesQuery, useGetDeliveryQuoteQuery } from '../../api/addressesApi';
 import { removeItem, syncCart, updateQuantity } from '../../store/slices/cartSlice';
 import type { RootState } from '../../store';
 import type { CartNavigationProp, MainTabNavigationProp } from '../../navigation/types';
 import { logEvent } from '../../utils/analytics';
-import { calculatePriceBreakdown, estimateDeliveryFee, formatPrice } from '../../utils/priceCalculator';
-import { BusinessRules } from '../../constants/businessRules';
+import { calculatePriceBreakdown, formatPrice } from '../../utils/priceCalculator';
 import { Ionicons } from '@expo/vector-icons';
 import { ScreenHeader } from '../../components/ScreenHeader';
 import { FreeDeliveryBanner } from '../../components/FreeDeliveryBanner';
 import { SmartImage } from '../../components/SmartImage';
 import LoadingScreen from '../common/LoadingScreen';
+import { canIncreaseCartQuantity, getAvailableCartStock, getCartAvailabilityMessage } from '../../utils/cartAvailability';
 
 // Helper to format delivery date
 const getDeliveryDate = (): string => {
@@ -41,11 +41,13 @@ const CartItemCard = React.memo(({
   item, 
   onUpdateQty, 
   onRemove, 
+  isUpdating,
   deliveryDate 
 }: { 
   item: any, 
   onUpdateQty: (productId: string, qty: number) => void, 
   onRemove: (productId: string) => void,
+  isUpdating: boolean,
   deliveryDate: string
 }) => {
   // Defensive checks for item data
@@ -54,6 +56,8 @@ const CartItemCard = React.memo(({
   const price = Number(item?.price || 0);
   const quantity = Number(item?.quantity || 1);
   const image = item?.image || undefined;
+  const availableStock = getAvailableCartStock(item || {});
+  const availabilityMessage = getCartAvailabilityMessage(quantity, availableStock);
   
   return (
     <View style={styles.itemRow}>
@@ -66,16 +70,23 @@ const CartItemCard = React.memo(({
           {name}
         </Text>
         <Text style={styles.itemPrice}>₹{price}</Text>
+        {availabilityMessage === 'out-of-stock' ? (
+          <Text style={styles.stockWarning}>Out of stock</Text>
+        ) : availabilityMessage === 'insufficient-stock' ? (
+          <Text style={styles.stockWarning}>Only {availableStock} available · reduce quantity</Text>
+        ) : availableStock !== null ? (
+          <Text style={styles.stockAvailable}>{availableStock} available</Text>
+        ) : null}
 
         <View style={styles.qtyRow}>
           <Pressable
             style={({ pressed }) => [
               styles.qtyBtn, 
-              quantity <= 1 ? styles.qtyBtnDisabled : null,
+              quantity <= 1 || isUpdating ? styles.qtyBtnDisabled : null,
               { opacity: pressed ? 0.7 : 1, transform: [{ scale: pressed ? 0.95 : 1 }] }
             ]}
             onPress={() => onUpdateQty(productId, quantity - 1)}
-            disabled={quantity <= 1}
+            disabled={quantity <= 1 || isUpdating}
             hitSlop={8}
           >
             <Text style={styles.qtyBtnText}>−</Text>
@@ -84,11 +95,11 @@ const CartItemCard = React.memo(({
           <Pressable
             style={({ pressed }) => [
               styles.qtyBtn, 
-              quantity >= 99 ? styles.qtyBtnDisabled : null,
+              !canIncreaseCartQuantity(quantity, availableStock) || isUpdating ? styles.qtyBtnDisabled : null,
               { opacity: pressed ? 0.7 : 1, transform: [{ scale: pressed ? 0.95 : 1 }] }
             ]}
             onPress={() => onUpdateQty(productId, quantity + 1)}
-            disabled={quantity >= 99}
+            disabled={!canIncreaseCartQuantity(quantity, availableStock) || isUpdating}
             hitSlop={8}
           >
             <Text style={styles.qtyBtnText}>+</Text>
@@ -96,7 +107,7 @@ const CartItemCard = React.memo(({
         </View>
       </View>
 
-      <TouchableOpacity onPress={() => onRemove(productId)} style={styles.trashBtn} activeOpacity={0.7}>
+      <TouchableOpacity onPress={() => onRemove(productId)} style={styles.trashBtn} activeOpacity={0.7} disabled={isUpdating}>
         <Ionicons name="trash-outline" size={20} color={Colors.error} />
       </TouchableOpacity>
     </View>
@@ -120,7 +131,7 @@ const CartScreen: React.FC = () => {
   const [removeFromCartMutation] = useRemoveFromCartMutation();
   const { data: addressData } = useGetAddressesQuery(undefined);
 
-  const cart = (data as any)?.cart;
+  const cart = data?.cart;
   
   const items = itemsFromStore;
 
@@ -160,47 +171,74 @@ const CartScreen: React.FC = () => {
   }, [addresses, defaultAddressId]);
 
   const hasDefaultAddress = !!defaultAddress;
-  const deliveryFeeDetails = useMemo(() => estimateDeliveryFee(defaultAddress as any, subtotal), [defaultAddress, subtotal]);
+  const quoteAddressId = String((defaultAddress as any)?._id || (defaultAddress as any)?.id || '').trim();
+  const [isUpdatingCart, setIsUpdatingCart] = useState(false);
+  const {
+    currentData: deliveryQuote,
+    isFetching: isFetchingDeliveryQuote,
+    isError: hasDeliveryQuoteError,
+    refetch: refetchDeliveryQuote,
+  } = useGetDeliveryQuoteQuery(
+        { addressId: quoteAddressId },
+    { skip: !quoteAddressId || items.length === 0 }
+  );
+  const hasCurrentDeliveryQuote = Boolean(
+    quoteAddressId && deliveryQuote && !isFetchingDeliveryQuote && !hasDeliveryQuoteError && !isUpdatingCart
+  );
+  const deliveryFeeDetails = deliveryQuote || (hasDefaultAddress
+    ? { finalFee: 0, isFreeDelivery: false, requiresAddress: false }
+    : { finalFee: 0, isFreeDelivery: false, requiresAddress: true });
   const breakdown = useMemo(() => calculatePriceBreakdown(items as any[], deliveryFeeDetails), [items, deliveryFeeDetails]);
+
+  const syncServerCart = useCallback((response: CartResponse) => {
+    dispatch(syncCart({
+      items: response.cart.items || [],
+      total: response.cart.totalAmount || 0,
+      itemCount: response.cart.itemCount || 0,
+    }));
+  }, [dispatch]);
+
+  const refreshCartAfterMutationFailure = useCallback(async () => {
+    try {
+      syncServerCart(await refetch().unwrap());
+    } catch {
+      // Keep the last known cart visible; the next screen focus/manual refresh can retry.
+    }
+  }, [refetch, syncServerCart]);
 
   const changeQty = useCallback(async (productId: string, qty: number) => {
     const next = Math.max(1, Math.min(99, qty));
+    setIsUpdatingCart(true);
     dispatch(updateQuantity({ productId, quantity: next }));
     try {
-      const result: any = await updateCartItemMutation({ productId, quantity: next }).unwrap();
-      if (result?.cart) {
-        dispatch(syncCart({
-          items: result.cart.items || [],
-          total: result.cart.totalAmount || 0,
-          itemCount: result.cart.itemCount || 0,
-        }));
-      }
-    } catch (e) {
-      refetch();
+      syncServerCart(await updateCartItemMutation({ productId, quantity: next }).unwrap());
+    } catch {
+      await refreshCartAfterMutationFailure();
+      Alert.alert('Cart not updated', 'We could not update this quantity. Your cart has been refreshed.');
+    } finally {
+      setIsUpdatingCart(false);
     }
-  }, [updateCartItemMutation, dispatch, refetch]);
+  }, [updateCartItemMutation, dispatch, syncServerCart, refreshCartAfterMutationFailure]);
 
   const remove = useCallback(async (productId: string) => {
+    setIsUpdatingCart(true);
     dispatch(removeItem(productId));
     try {
-      const result: any = await removeFromCartMutation(productId).unwrap();
-      if (result?.cart) {
-        dispatch(syncCart({
-          items: result.cart.items || [],
-          total: result.cart.totalAmount || 0,
-          itemCount: result.cart.itemCount || 0,
-        }));
-      }
-    } catch (e) {
-      refetch();
+      syncServerCart(await removeFromCartMutation(productId).unwrap());
+    } catch {
+      await refreshCartAfterMutationFailure();
+      Alert.alert('Item not removed', 'We could not remove this item. Your cart has been refreshed.');
+    } finally {
+      setIsUpdatingCart(false);
     }
-  }, [removeFromCartMutation, dispatch, refetch]);
+  }, [removeFromCartMutation, dispatch, syncServerCart, refreshCartAfterMutationFailure]);
 
   const renderCartItem = useCallback(({ item }: { item: any }) => (
     <CartItemCard 
       item={item} 
       onUpdateQty={changeQty} 
       onRemove={remove} 
+      isUpdating={isUpdatingCart}
       deliveryDate={deliveryDate}
     />
   ), [changeQty, remove, deliveryDate]);
@@ -241,9 +279,9 @@ const CartScreen: React.FC = () => {
         maxToRenderPerBatch={10}
         windowSize={5}
         removeClippedSubviews={true}
-        ListHeaderComponent={
-          <FreeDeliveryBanner cartTotal={subtotal} threshold={BusinessRules.FREE_DELIVERY_THRESHOLD} style={{ marginBottom: 16 }} urgency />
-        }
+        ListHeaderComponent={hasCurrentDeliveryQuote && deliveryQuote ? (
+          <FreeDeliveryBanner cartTotal={deliveryQuote.qualifyingSubtotal} threshold={deliveryQuote.freeDeliveryThreshold} serverIsFreeDelivery={deliveryQuote.isFreeDelivery} style={{ marginBottom: 16 }} urgency />
+        ) : null}
         renderItem={renderCartItem}
         ListFooterComponent={
           <>
@@ -293,21 +331,54 @@ const CartScreen: React.FC = () => {
             <View style={styles.summaryCard}>
               <View style={styles.summaryRow}>
                 <Text style={styles.summaryLabel}>Subtotal</Text>
-                <Text style={styles.summaryValue}>{formatPrice(breakdown.subtotalBeforeTax)}</Text>
+                <Text style={styles.summaryValue}>{hasCurrentDeliveryQuote && deliveryQuote
+                  ? formatPrice(deliveryQuote.subtotalBeforeTax)
+                  : formatPrice(breakdown.subtotalBeforeTax)}</Text>
               </View>
               <View style={styles.summaryRow}>
                 <Text style={styles.summaryLabel}>GST ({breakdown.gstRate}%)</Text>
-                <Text style={styles.summaryValue}>{formatPrice(breakdown.gstAmount)}</Text>
+                <Text style={styles.summaryValue}>{hasCurrentDeliveryQuote && deliveryQuote
+                  ? formatPrice(deliveryQuote.gstAmount)
+                  : 'Available after delivery quote'}</Text>
               </View>
               <View style={styles.summaryRow}>
                 <Text style={styles.summaryLabel}>Delivery</Text>
-                <Text style={[styles.summaryValue, breakdown.isFreeDelivery && { color: '#16a34a' }]}>
-                  {breakdown.isFreeDelivery ? 'FREE' : (hasDefaultAddress ? formatPrice(breakdown.deliveryFee) : 'Calculated at checkout')}
+                <Text style={[styles.summaryValue, deliveryQuote?.isFreeDelivery && { color: '#16a34a' }]}>
+                  {!hasDefaultAddress
+                    ? 'Calculated at checkout'
+                    : isFetchingDeliveryQuote
+                      ? 'Calculating...'
+                      : hasDeliveryQuoteError
+                        ? 'Quote unavailable'
+                        : !deliveryQuote
+                          ? 'Quote unavailable'
+                        : deliveryQuote?.isFreeDelivery
+                          ? 'FREE'
+                          : formatPrice(deliveryQuote?.finalFee ?? 0)}
                 </Text>
               </View>
+              {quoteAddressId && !hasCurrentDeliveryQuote && (
+                <View style={{ alignItems: 'flex-end', marginBottom: 8 }}>
+                  <Text style={{ color: '#92400e', fontSize: 12 }} accessibilityRole="alert">
+                    {isFetchingDeliveryQuote ? 'Getting delivery quote…' : 'Delivery quote unavailable.'}
+                  </Text>
+                  {!isFetchingDeliveryQuote && (
+                    <TouchableOpacity onPress={() => { void refetchDeliveryQuote(); }} accessibilityRole="button">
+                      <Text style={{ color: '#92400e', fontSize: 12, textDecorationLine: 'underline' }}>Retry</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )}
+              {deliveryQuote && hasCurrentDeliveryQuote && (
+                <Text style={{ color: '#6b7280', fontSize: 12, textAlign: 'right' }}>
+                  {deliveryQuote.distanceKm.toFixed(1)} km by road
+                </Text>
+              )}
               <View style={styles.summaryRow}>
                 <Text style={styles.totalLabel}>Total</Text>
-                <Text style={styles.totalValue}>{formatPrice(breakdown.total)}</Text>
+                <Text style={styles.totalValue}>
+                  {hasCurrentDeliveryQuote && deliveryQuote ? formatPrice(deliveryQuote.grandTotal) : 'Available after delivery quote'}
+                </Text>
               </View>
               <TouchableOpacity
                 style={styles.checkoutBtn}
@@ -368,6 +439,8 @@ const styles = StyleSheet.create({
   itemInfo: { flex: 1, paddingHorizontal: 12 },
   itemName: { fontSize: 14, fontWeight: '700', color: Colors.textPrimary },
   itemPrice: { marginTop: 4, fontSize: 15, fontWeight: '800', color: Colors.primary },
+  stockWarning: { fontSize: 11, color: Colors.error, fontWeight: '800', marginTop: 3 },
+  stockAvailable: { fontSize: 11, color: Colors.textSecondary, fontWeight: '700', marginTop: 3 },
   deliveryDate: {
     marginTop: 4,
     fontSize: 12,

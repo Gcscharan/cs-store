@@ -6,7 +6,7 @@
  * Tests the state derivation logic and precedence order for connectivity states.
  */
 
-import { renderHook, act, waitFor } from '@testing-library/react-native';
+import { renderHook, act } from '@testing-library/react-native';
 import { useConnectivityState } from '../useConnectivityState';
 import { useNetworkStatus } from '../useNetworkStatus';
 import { useActionQueue } from '../useActionQueue';
@@ -144,7 +144,7 @@ describe('useConnectivityState', () => {
     expect(result.current).toHaveProperty('timestamp');
   });
 
-  it('should auto-hide reconnected state after 3 seconds', async () => {
+  it('should auto-hide reconnected state after 3 seconds', () => {
     const { result, rerender } = renderHook(() => useConnectivityState());
 
     // Start offline
@@ -173,9 +173,7 @@ describe('useConnectivityState', () => {
       jest.advanceTimersByTime(3000);
     });
 
-    await waitFor(() => {
-      expect(result.current).toEqual({ type: 'online' });
-    });
+    expect(result.current).toEqual({ type: 'online' });
   });
 
   // ── State Precedence ──────────────────────────────────────────────────────

@@ -50,7 +50,7 @@ describe("POST /internal/payments/recovery-execute/:paymentIntentId (STEP 4)", (
     });
 
     const res = await request(app)
-      .post(`/internal/payments/recovery-execute/${String(pi._id)}`)
+      .post(`/api/internal/payments/recovery-execute/${String(pi._id)}`)
       .set("Authorization", `Bearer ${token}`)
       .send({
         action: "MARK_RECOVERABLE",
@@ -90,7 +90,7 @@ describe("POST /internal/payments/recovery-execute/:paymentIntentId (STEP 4)", (
     });
 
     const res = await request(app)
-      .post(`/internal/payments/recovery-execute/${String(pi._id)}`)
+      .post(`/api/internal/payments/recovery-execute/${String(pi._id)}`)
       .set("Authorization", `Bearer ${token}`)
       .send({
         action: "MARK_RECOVERABLE",
@@ -127,7 +127,7 @@ describe("POST /internal/payments/recovery-execute/:paymentIntentId (STEP 4)", (
     });
 
     const res = await request(app)
-      .post(`/internal/payments/recovery-execute/${String(pi._id)}`)
+      .post(`/api/internal/payments/recovery-execute/${String(pi._id)}`)
       .set("Authorization", `Bearer ${token}`)
       .send({
         action: "MARK_RECOVERABLE",
@@ -177,7 +177,7 @@ describe("POST /internal/payments/recovery-execute/:paymentIntentId (STEP 4)", (
     });
 
     const res = await request(app)
-      .post(`/internal/payments/recovery-execute/${String(pi._id)}`)
+      .post(`/api/internal/payments/recovery-execute/${String(pi._id)}`)
       .set("Authorization", `Bearer ${token}`)
       .send({ action: "MARK_RECOVERABLE", reason: "Operator confirmed safe retry path.", confirm: "NO" });
 
@@ -208,7 +208,7 @@ describe("POST /internal/payments/recovery-execute/:paymentIntentId (STEP 4)", (
     });
 
     const res = await request(app)
-      .post(`/internal/payments/recovery-execute/${String(pi._id)}`)
+      .post(`/api/internal/payments/recovery-execute/${String(pi._id)}`)
       .set("Authorization", `Bearer ${token}`)
       .send({
         action: "MARK_VERIFYING",
@@ -246,7 +246,7 @@ describe("POST /internal/payments/recovery-execute/:paymentIntentId (STEP 4)", (
     });
 
     const res = await request(app)
-      .post(`/internal/payments/recovery-execute/${String(pi._id)}`)
+      .post(`/api/internal/payments/recovery-execute/${String(pi._id)}`)
       .set("Authorization", `Bearer ${token}`)
       .send({
         action: "MARK_VERIFYING",
@@ -284,7 +284,7 @@ describe("POST /internal/payments/recovery-execute/:paymentIntentId (STEP 4)", (
     });
 
     const res = await request(app)
-      .post(`/internal/payments/recovery-execute/${String(pi._id)}`)
+      .post(`/api/internal/payments/recovery-execute/${String(pi._id)}`)
       .set("Authorization", `Bearer ${token}`)
       .send({
         action: "MARK_VERIFYING",

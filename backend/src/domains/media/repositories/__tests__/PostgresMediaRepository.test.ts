@@ -92,4 +92,26 @@ describe("PostgresMediaRepository", () => {
     expect(result.idempotencyConflict).toBe(true);
     expect(result.duplicate).toBe(false);
   });
+
+  it("does not resurrect media or lose the conflict when its idempotency row was soft-deleted", async () => {
+    const deleted = row({ idempotency_key: "upload-1", deleted_at: new Date("2026-12-02T00:00:00Z") });
+    const client = {
+      query: jest.fn(async (sql: string) => {
+        if (sql.startsWith("INSERT INTO media_objects")) return { rows: [], rowCount: 0 };
+        if (sql.startsWith("SELECT * FROM media_objects")) {
+          expect(sql).toContain("idempotency_key IS NOT NULL AND idempotency_key = $3");
+          expect(sql).toContain("deleted_at IS NULL AND purpose = $4 AND checksum_sha256 = $5");
+          return { rows: [deleted], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      }),
+      release: jest.fn(),
+    };
+    const pool = { connect: jest.fn().mockResolvedValue(client) } as any;
+    const result = await new PostgresMediaRepository(pool).insertOrGet(input());
+
+    expect(result.media.deletedAt).toEqual(deleted.deleted_at);
+    expect(result.duplicate).toBe(false);
+    expect(result.idempotencyConflict).toBe(true);
+  });
 });

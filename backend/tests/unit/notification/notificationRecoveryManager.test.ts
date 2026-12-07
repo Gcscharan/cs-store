@@ -125,8 +125,8 @@ describe("NotificationRecoveryManager", () => {
   test("repeated failed recovery escalates after MAX_RECOVERY_ATTEMPTS", async () => {
     // Stuck outbox persists and recovery throws every time.
     mockOutboxCount.mockImplementation(async (q: any) => {
-      // dead-letter query has status DEAD_LETTER; stuck query has $in
-      if (q?.status === "DEAD_LETTER") return 0;
+      // Terminal-failure query has both DEAD_LETTER and FAILED; stuck query has $in status.
+      if (q?.status?.$in?.includes("FAILED")) return 0;
       return 5;
     });
     mockReceiptCount.mockResolvedValue(0);
@@ -141,5 +141,17 @@ describe("NotificationRecoveryManager", () => {
       expect.stringContaining("stuck_outbox"),
       expect.objectContaining({ issue: "stuck_outbox" })
     );
+  });
+
+  test("dead-letter monitoring includes exhausted FAILED events", async () => {
+    mockOutboxCount
+      .mockResolvedValueOnce(0) // detectStuckOutbox
+      .mockResolvedValueOnce(0); // detectDeadLetters
+
+    await sweep();
+
+    expect(mockOutboxCount.mock.calls[1][0]).toEqual(expect.objectContaining({
+      status: { $in: ["DEAD_LETTER", "FAILED"] },
+    }));
   });
 });

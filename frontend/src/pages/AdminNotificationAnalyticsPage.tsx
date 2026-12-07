@@ -34,6 +34,7 @@ import {
   computeDeliverySuccessRate,
   transformToLineChartData,
 } from "../utils/notificationAnalytics";
+import { startVisiblePolling } from "../utils/visiblePolling";
 
 /** Notification categories */
 const CATEGORIES = ["order", "delivery", "payment", "account", "promo"] as const;
@@ -109,11 +110,12 @@ const AdminNotificationAnalyticsPage: React.FC = () => {
   const [category, setCategory] = useState<string>("");
   const [priority, setPriority] = useState<string>("");
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
-  const refreshIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const analyticsRequestInFlight = useRef(false);
 
   /** Fetches analytics data from the API */
-  const fetchAnalytics = useCallback(async () => {
-    if (!isAuthenticated || !tokens?.accessToken) return;
+  const fetchAnalytics = useCallback(async (signal?: AbortSignal) => {
+    if (!isAuthenticated || !tokens?.accessToken || analyticsRequestInFlight.current) return;
+    analyticsRequestInFlight.current = true;
 
     try {
       setIsLoading(true);
@@ -138,6 +140,7 @@ const AdminNotificationAnalyticsPage: React.FC = () => {
             "Content-Type": "application/json",
             Authorization: `Bearer ${tokens.accessToken}`,
           },
+          signal,
         }
       );
 
@@ -149,31 +152,22 @@ const AdminNotificationAnalyticsPage: React.FC = () => {
       setAnalytics(data);
       setLastRefresh(new Date());
     } catch (err) {
+      if (signal?.aborted) return;
       const message = err instanceof Error ? err.message : "Failed to load notification analytics";
       setError(message);
       toast.error("Failed to load notification analytics");
     } finally {
+      analyticsRequestInFlight.current = false;
       setIsLoading(false);
     }
   }, [isAuthenticated, tokens?.accessToken, timeRange, category, priority]);
 
-  // Fetch on mount and when filters change
+  // Fetch on mount/filter changes and refresh while visible. A timeout starts
+  // only after the prior request settles, so requests cannot overlap.
   useEffect(() => {
-    fetchAnalytics();
-  }, [fetchAnalytics]);
-
-  // Auto-refresh every 60 seconds
-  useEffect(() => {
-    refreshIntervalRef.current = setInterval(() => {
-      fetchAnalytics();
-    }, 60000);
-
-    return () => {
-      if (refreshIntervalRef.current) {
-        clearInterval(refreshIntervalRef.current);
-      }
-    };
-  }, [fetchAnalytics]);
+    if (!isAuthenticated || !tokens?.accessToken) return;
+    return startVisiblePolling(fetchAnalytics, { intervalMs: 60_000 });
+  }, [fetchAnalytics, isAuthenticated, tokens?.accessToken]);
 
   /** Transforms time period data into chart-friendly format */
   const getLineChartData = () => {
@@ -203,7 +197,7 @@ const AdminNotificationAnalyticsPage: React.FC = () => {
           <XCircle className="h-12 w-12 text-red-500 mx-auto mb-4" />
           <p className="text-red-600 mb-4">{error}</p>
           <button
-            onClick={fetchAnalytics}
+            onClick={() => void fetchAnalytics()}
             className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700"
           >
             Retry
@@ -250,7 +244,7 @@ const AdminNotificationAnalyticsPage: React.FC = () => {
                 </span>
               )}
               <button
-                onClick={fetchAnalytics}
+                onClick={() => void fetchAnalytics()}
                 disabled={isLoading}
                 className="p-2 text-gray-600 hover:text-gray-900 hover:bg-gray-100 rounded-lg disabled:opacity-50"
                 aria-label="Refresh analytics"

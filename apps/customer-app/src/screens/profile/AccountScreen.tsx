@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
-import { useDispatch, useSelector } from 'react-redux';
+import { useDispatch } from 'react-redux';
 import { Colors } from '../../constants/colors';
 import { useGetProfileQuery } from '../../api/profileApi';
 import { logout } from '../../store/slices/authSlice';
@@ -21,11 +21,11 @@ import { Ionicons } from '@expo/vector-icons';
 import { ScreenHeader } from '../../components/ScreenHeader';
 import { persistor } from '../../store';
 import { baseApi } from '../../api/baseApi';
-import type { RootState } from '../../store';
 import { ExpoPushNotificationService } from '../../utils/ExpoPushNotificationService';
 
 const MENU = [ 
   { icon: 'cube-outline', label: 'My Orders', screen: 'Orders' }, 
+  { icon: 'heart-outline', label: 'Wishlist', screen: 'Wishlist' },
   { icon: 'location-outline', label: 'Saved Addresses', screen: 'Addresses' }, 
   { icon: 'notifications-outline', label: 'Notifications', screen: 'Notifications' }, 
   { icon: 'gift-outline', label: 'Refer & Earn', screen: 'ReferEarn' }, 
@@ -43,7 +43,6 @@ const AccountScreen: React.FC = () => {
   const navigation = useNavigation<ProfileNavigationProp>();
   const tabNav = useNavigation<MainTabNavigationProp>();
   const dispatch = useDispatch();
-  const user = useSelector((state: RootState) => state.auth.user);
 
   const { data: profileResponse, isLoading, isFetching, refetch, error } = useGetProfileQuery();
   const profileData = (profileResponse as any)?.user || profileResponse;
@@ -66,8 +65,6 @@ const AccountScreen: React.FC = () => {
     await storage.removeItem('accessToken');
     await storage.removeItem('refreshToken');
     
-    // 5. Minimal logging
-    console.log("🚪 LOGOUT COMPLETE", {userId: user?.id, time: Date.now()});
   };
 
   const getInitial = () => {

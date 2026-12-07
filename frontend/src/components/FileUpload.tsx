@@ -1,4 +1,5 @@
 import React, { useRef, useState } from "react";
+import axiosApi from "../api/axiosInstance";
 
 // ─── Product image standards (mirrors backend/src/utils/productImageValidation.ts) ──
 const IMAGE_STANDARDS = {
@@ -12,8 +13,8 @@ const IMAGE_STANDARDS = {
 } as const;
 
 interface FileUploadProps {
-  images: Array<{ full: string; thumb: string }>;
-  onChange: (updatedImages: Array<{ full: string; thumb: string }>) => void;
+  images: Array<{ full: string; thumb: string; publicId?: string; variants?: Record<string, string>; metadata?: Record<string, number> }>;
+  onChange: (updatedImages: Array<{ full: string; thumb: string; publicId?: string; variants?: Record<string, string>; metadata?: Record<string, number> }>) => void;
 }
 
 /** Read image dimensions from a File object */
@@ -93,63 +94,56 @@ export default function FileUpload({ images, onChange }: FileUploadProps) {
   const [dragActive, setDragActive] = useState(false);
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
 
-  const convertToBase64 = (file: File): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = reader.result as string;
-        resolve(result.split(",")[1]);
-      };
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
-    });
-  };
-
-  const uploadToBackend = async (file: File): Promise<{ full: string; thumb: string }> => {
-    const base64 = await convertToBase64(file);
-    const response = await fetch("/api/uploads/cloudinary", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ image: `data:${file.type};base64,${base64}` }),
-    });
-
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({}));
-      const msg =
-        body?.errors?.join(" ") ||
-        body?.error ||
-        `Upload failed: ${response.statusText}`;
-      throw new Error(msg);
-    }
-
-    return await response.json();
+  const uploadToBackend = async (file: File): Promise<{ full: string; thumb: string; publicId: string; variants: Record<string, string>; metadata: Record<string, number> }> => {
+    const form = new FormData();
+    form.append("images", file);
+    const response = await axiosApi.post("/uploads/images", form);
+    const image = response.data?.images?.[0];
+    if (!image?.url || !image?.publicId) throw new Error("Upload response did not include the image URL and media ID.");
+    // The backend's product schema expects a structured media object. Keep the
+    // upload URL as both renditions when no transformed URLs are returned.
+    const variants = { micro: image.url, thumb: image.url, small: image.url, medium: image.url, large: image.url, original: image.url };
+    const metadata = { width: image.width || 0, height: image.height || 0 };
+    return { full: image.url, thumb: image.url, publicId: image.publicId, variants, metadata };
   };
 
   const handleFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
 
+    const remainingSlots = 5 - images.length;
+    if (remainingSlots <= 0) {
+      setValidationErrors(["A product can have at most 5 images. Remove an image before adding another."]);
+      return;
+    }
+    const selectedFiles = Array.from(files).slice(0, remainingSlots);
+    const capacityWarning = files.length > remainingSlots
+      ? `Only ${remainingSlots} more image${remainingSlots === 1 ? "" : "s"} can be added (maximum 5).`
+      : null;
+
     setValidationErrors([]);
 
     // ── Client-side validation ────────────────────────────────────────────
     const allErrors: string[] = [];
-    for (const file of Array.from(files)) {
+    for (const file of selectedFiles) {
       const errs = await validateImageFile(file);
       allErrors.push(...errs);
     }
 
     if (allErrors.length > 0) {
-      setValidationErrors(allErrors);
+      setValidationErrors([...allErrors, ...(capacityWarning ? [capacityWarning] : [])]);
       return;
     }
 
+    if (capacityWarning) setValidationErrors([capacityWarning]);
+
     setIsUploading(true);
 
+    const uploaded: Array<{ full: string; thumb: string; publicId: string; variants: Record<string, string>; metadata: Record<string, number> }> = [];
     try {
-      const results = await Promise.all(
-        Array.from(files).map((file) => uploadToBackend(file)),
-      );
-      onChange([...images, ...results]);
+      for (const file of selectedFiles) uploaded.push(await uploadToBackend(file));
+      onChange([...images, ...uploaded]);
     } catch (error: any) {
+      await Promise.allSettled(uploaded.map((image) => axiosApi.delete("/uploads/images", { data: { publicId: image.publicId } })));
       setValidationErrors([error.message || "Failed to upload images. Please try again."]);
     } finally {
       setIsUploading(false);

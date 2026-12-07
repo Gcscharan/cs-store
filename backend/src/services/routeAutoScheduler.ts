@@ -14,6 +14,7 @@ import { logger } from '../utils/logger';
 import { Order } from '../models/Order';
 import { Route as PersistedRoute } from '../models/Route';
 import { cvrpRouteAssignmentService, OrderInput, VehicleInput } from './cvrpRouteAssignmentService';
+import { DISPATCH_WAREHOUSE } from '../config/warehouse';
 
 let pendingRecompute = false;
 let recomputeTimer: NodeJS.Timeout | null = null;
@@ -166,7 +167,7 @@ export async function computeAndPersistRoutes(): Promise<RecomputeResult> {
     const result = cvrpRouteAssignmentService.computeRoutes(orderInputs, vehicleInput);
 
     // 5. Persist routes (in CREATED status)
-    const routeDocs = [];
+    const routeDocs: InstanceType<typeof PersistedRoute>[] = [];
     for (const route of result.routes) {
       const routeDoc = new PersistedRoute({
         routeId: route.routeId,
@@ -177,6 +178,11 @@ export async function computeAndPersistRoutes(): Promise<RecomputeResult> {
         estimatedTimeMin: route.estimatedTimeMin,
         status: 'CREATED',
         deliveryBoyId: null,
+        hubId: 'warehouse',
+        hubName: DISPATCH_WAREHOUSE.name,
+        tier: 'local',
+        depotLat: DISPATCH_WAREHOUSE.lat,
+        depotLng: DISPATCH_WAREHOUSE.lng,
         deliveredCount: 0,
         failedCount: 0,
         computedAt: new Date(),
@@ -184,12 +190,18 @@ export async function computeAndPersistRoutes(): Promise<RecomputeResult> {
       routeDocs.push(routeDoc);
     }
 
-    // Delete old CREATED routes (not yet assigned) before creating new ones
-    await PersistedRoute.deleteMany({ status: 'CREATED' });
-
-    // Save new routes
-    if (routeDocs.length > 0) {
-      await PersistedRoute.insertMany(routeDocs);
+    // Replace preview routes atomically. A failed insert must not erase the
+    // previous CREATED route set; fail closed when transactions are unavailable.
+    const session = await PersistedRoute.startSession();
+    try {
+      await session.withTransaction(async () => {
+        await PersistedRoute.deleteMany({ status: 'CREATED' }, { session });
+        if (routeDocs.length > 0) {
+          await PersistedRoute.insertMany(routeDocs, { session });
+        }
+      });
+    } finally {
+      await session.endSession();
     }
 
     return {

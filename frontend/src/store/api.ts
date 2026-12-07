@@ -6,6 +6,7 @@ import { logout as logoutAction } from "./slices/authSlice";
 import { publicApi } from "../config/publicApi";
 import axiosApi from "../api/axiosInstance";
 import { toApiUrl } from "../config/runtime";
+import { normalizeProductListResponse, normalizeSearchProductsResponse } from "../utils/searchResponse";
 
 /**
  * RTK Query API with axios baseQuery
@@ -147,6 +148,10 @@ export const api = createApi({
     "DeliveryProfile",
     "SupportRequest",
     "Review",
+    "AdminInventory",
+    "InventoryAdjustment",
+    "Coupon",
+    "Wishlist",
   ],
   endpoints: (builder) => ({
     // ---------- AUTH ----------
@@ -227,11 +232,12 @@ export const api = createApi({
           const response: any = res.data;
 
           // Map _id to id for frontend compatibility
-          const products = (response?.products || []).map((p: any) => ({
+          const normalized = normalizeProductListResponse<any>(response);
+          const products = normalized.products.map((p: any) => ({
             ...p,
             id: p._id ?? p.id,
           }));
-          return { data: { ...response, products } };
+          return { data: { ...normalized, products } };
         } catch (err: any) {
           return {
             error: {
@@ -355,7 +361,7 @@ export const api = createApi({
       async queryFn(params: any) {
         try {
           const res = await publicApi.get("/api/products/search", { params });
-          return { data: res.data };
+          return { data: normalizeSearchProductsResponse(res.data) };
         } catch (err: any) {
           return {
             error: {
@@ -404,6 +410,27 @@ export const api = createApi({
       invalidatesTags: ["Cart"],
     }),
 
+    // ---------- WISHLIST ----------
+    getWishlist: builder.query<{ items: any[]; count: number }, void>({
+      query: () => ({ url: toApiUrl("/wishlist") }),
+      transformResponse: (response: any) => response?.data ?? { items: [], count: 0 },
+      providesTags: ["Wishlist"],
+    }),
+    addWishlistItem: builder.mutation<any, string>({
+      query: (productId) => ({
+        url: toApiUrl(`/wishlist/${encodeURIComponent(productId)}`),
+        method: "POST",
+      }),
+      invalidatesTags: ["Wishlist"],
+    }),
+    removeWishlistItem: builder.mutation<any, string>({
+      query: (productId) => ({
+        url: toApiUrl(`/wishlist/${encodeURIComponent(productId)}`),
+        method: "DELETE",
+      }),
+      invalidatesTags: ["Wishlist"],
+    }),
+
     // ---------- ORDERS ----------
     getOrders: builder.query({
       query: () => ({ url: toApiUrl("/orders") }),
@@ -432,6 +459,38 @@ export const api = createApi({
         console.log("[getAddresses] Transformed result:", JSON.stringify(result, null, 2));
         return result;
       },
+    }),
+    getDeliveryQuote: builder.query<
+      { finalFee: number; isFreeDelivery: boolean; distanceKm: number; distanceSource: "google"; durationMinutes: number; subtotalBeforeTax: number; gstAmount: number; discount: number; qualifyingSubtotal: number; freeDeliveryThreshold: number; grandTotal: number; requiresAddress: false },
+      { addressId: string; couponCode?: string }
+    >({
+      query: (body) => ({
+        url: toApiUrl("/delivery-fee/quote"),
+        method: "POST",
+        body,
+      }),
+      transformResponse: (response: any) => response?.data,
+      providesTags: ["Address", "Cart", "Product"],
+    }),
+    getSmartCoupons: builder.query<
+      Array<{ _id: string; code: string; description: string; discountType: "percentage" | "fixed"; discountValue: number; minCartValue: number; expiryDate: string }>,
+      { cartTotal: number }
+    >({
+      query: ({ cartTotal }) => ({
+        url: toApiUrl("/coupons/smart"),
+        params: { cartTotal },
+      }),
+      providesTags: ["Coupon"],
+    }),
+    validateCoupon: builder.mutation<
+      { valid: boolean; discount: number; message: string },
+      { code: string; cartTotal: number }
+    >({
+      query: (body) => ({
+        url: toApiUrl("/coupons/validate"),
+        method: "POST",
+        body,
+      }),
     }),
     addAddress: builder.mutation({
       query: (addressData: any) => ({
@@ -714,6 +773,26 @@ export const api = createApi({
         method: "POST",
         body,
       }),
+      invalidatesTags: ["SupportRequest"],
+    }),
+    getMySupportRequests: builder.query<any, { page?: number; limit?: number } | void>({
+      query: (params) => ({
+        url: toApiUrl("/support/requests"),
+        params: { page: params?.page ?? 1, limit: params?.limit ?? 20 },
+      }),
+      providesTags: ["SupportRequest"],
+    }),
+    getSupportRequestById: builder.query<any, string>({
+      query: (id) => ({ url: toApiUrl(`/support/requests/${id}`) }),
+      providesTags: (_result, _error, id) => [{ type: "SupportRequest", id }],
+    }),
+    replyToSupportRequest: builder.mutation<any, { id: string; message: string }>({
+      query: ({ id, message }) => ({
+        url: toApiUrl(`/support/requests/${id}/replies`),
+        method: "POST",
+        body: { message },
+      }),
+      invalidatesTags: (_result, _error, { id }) => ["SupportRequest", { type: "SupportRequest", id }],
     }),
     getSupportRequests: builder.query<any, { status?: string; page?: number; limit?: number } | void>({
       query: (params) => ({
@@ -733,6 +812,14 @@ export const api = createApi({
         body: { status, ...(adminNote ? { adminNote } : {}) },
       }),
       invalidatesTags: ["SupportRequest"],
+    }),
+    replyToSupportRequestAsAdmin: builder.mutation<any, { id: string; message: string }>({
+      query: ({ id, message }) => ({
+        url: toApiUrl(`/admin/support-requests/${id}/replies`),
+        method: "POST",
+        body: { message },
+      }),
+      invalidatesTags: (_result, _error, { id }) => ["SupportRequest", { type: "SupportRequest", id }],
     }),
   }),
 });
@@ -759,9 +846,15 @@ export const {
   useUpdateCartItemMutation,
   useRemoveFromCartMutation,
   useClearCartMutation,
+  useGetWishlistQuery,
+  useAddWishlistItemMutation,
+  useRemoveWishlistItemMutation,
   useGetOrdersQuery,
   useCreateOrderMutation,
   useGetAddressesQuery,
+  useGetDeliveryQuoteQuery,
+  useGetSmartCouponsQuery,
+  useValidateCouponMutation,
   useAddAddressMutation,
   useUpdateAddressMutation,
   useDeleteAddressMutation,
@@ -782,7 +875,11 @@ export const {
   useCheckPincodeQuery,
   useGetDeliveryProfileQuery,
   useGetSupportRequestsQuery,
+  useGetMySupportRequestsQuery,
+  useGetSupportRequestByIdQuery,
+  useReplyToSupportRequestMutation,
   useResolveSupportRequestMutation,
+  useReplyToSupportRequestAsAdminMutation,
   useCreateSupportRequestMutation,
 } = api;
 

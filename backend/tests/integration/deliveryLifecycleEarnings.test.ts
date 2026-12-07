@@ -13,6 +13,19 @@ import { getAuthHeaders, createTestAdmin, createTestUser } from "../helpers/auth
 import { orderStateService } from "../../src/domains/orders/services/orderStateService";
 import { OrderStatus } from "../../src/domains/orders/enums/OrderStatus";
 
+// Earnings lifecycle is the subject; keep real quote/serviceability/fee logic
+// while providing a deterministic Google Routes contract without live calls.
+jest.mock("../../src/utils/distanceCalculator", () => ({
+  ...jest.requireActual("../../src/utils/distanceCalculator"),
+  getGoogleRouteDistance: jest.fn(async () => ({
+    distanceMeters: 1800,
+    distanceKm: 1.8,
+    durationSeconds: 360,
+    durationMinutes: 6,
+    source: "google",
+  })),
+}));
+
 jest.mock("../../src/domains/payments/adapters/RazorpayAdapter", () => {
   class RazorpayAdapter {
     createOrder = jest.fn(async () => ({
@@ -26,7 +39,7 @@ jest.mock("../../src/domains/payments/adapters/RazorpayAdapter", () => {
       const p = body?.payload?.payment?.entity;
       return {
         gateway: "RAZORPAY", type: "PAYMENT_CAPTURED",
-        gatewayEventId: String(p?.id || ""), gatewayOrderId: String(p?.order_id || "") || undefined,
+        gatewayEventId: String(body?.id || p?.id || ""), gatewayPaymentId: String(p?.id || ""), gatewayOrderId: String(p?.order_id || "") || undefined,
         amount: Number(p?.amount || 0) / 100, currency: "INR",
         occurredAt: new Date(), rawEvent: body,
       };
@@ -66,10 +79,13 @@ describe("Delivery lifecycle: completion credits earnings exactly once", () => {
     const gatewayOrderId = String((piDoc as any)?.gatewayOrderId || "order_mock_delivery_earn");
     const orderForAmount: any = await Order.findById(orderId).select("totalAmount").lean();
 
-    const payload = { event: "payment.captured", payload: { payment: { entity: { id: `pay_dl_${runId}`, order_id: gatewayOrderId, amount: Math.round(Number(orderForAmount.totalAmount) * 100), currency: "INR", created_at: Math.floor(Date.now() / 1000) } } } };
+    const payload = { id: `evt_dl_${runId}`, event: "payment.captured", payload: { payment: { entity: { id: `pay_dl_${runId}`, order_id: gatewayOrderId, amount: Math.round(Number(orderForAmount.totalAmount) * 100), currency: "INR", created_at: Math.floor(Date.now() / 1000) } } } };
     const bodyString = JSON.stringify(payload);
     const signature = crypto.createHmac("sha256", String(process.env.RAZORPAY_WEBHOOK_SECRET)).update(new Uint8Array(Buffer.from(bodyString))).digest("hex");
-    await request(app).post("/api/webhooks/razorpay").set("Content-Type", "application/json").set("x-razorpay-signature", signature).send(bodyString).expect(200);
+    const webhookResponse = await request(app).post("/api/webhooks/razorpay").set("Content-Type", "application/json").set("x-razorpay-signature", signature).send(bodyString);
+    if (webhookResponse.status !== 200) {
+      throw new Error(`Razorpay test webhook returned ${webhookResponse.status}: ${JSON.stringify(webhookResponse.body)}`);
+    }
 
     // Delivery partner
     const deliveryUser = await createTestUser({ email: `dl_rider_${runId}@example.com`, phone: `92${String(Date.now()).slice(-8)}`, role: "delivery", status: "active" });
@@ -126,4 +142,41 @@ describe("Delivery lifecycle: completion credits earnings exactly once", () => {
     const boyAfter2: any = await DeliveryBoy.findById((deliveryBoy as any)._id).select("earnings").lean();
     expect(Number(boyAfter2.earnings)).toBe(earningsBalance);
   });
+
+  it("persists concurrent failed OTP attempts, locks at five, and permits retry after lock expiry", async () => {
+    const runId = new mongoose.Types.ObjectId().toString();
+    const { orderId, deliveryHeaders } = await setupDeliveredReadyOrder(runId);
+    const verify = () => request(app)
+      .post(`/api/delivery/orders/${orderId}/verify-otp`)
+      .set(deliveryHeaders)
+      .send({ otp: "0000" });
+
+    // Parallel requests exercise whether failed-attempt accounting is atomic.
+    const failures = await Promise.all(Array.from({ length: 5 }, () => verify()));
+    expect(failures.every((response) => response.status >= 400)).toBe(true);
+
+    const locked: any = await Order.findById(orderId)
+      .select("deliveryOtpFailedAttempts deliveryOtpLockedUntil")
+      .lean();
+    expect(locked.deliveryOtpFailedAttempts).toBe(5);
+    expect(locked.deliveryOtpLockedUntil).toBeInstanceOf(Date);
+    expect(locked.deliveryOtpLockedUntil.getTime()).toBeGreaterThan(Date.now());
+
+    const blocked = await verify();
+    expect(blocked.status).toBe(429);
+
+    await Order.updateOne(
+      { _id: new mongoose.Types.ObjectId(orderId) },
+      { $set: { deliveryOtpLockedUntil: new Date(Date.now() - 1000) } }
+    );
+    const retryAfterExpiry = await verify();
+    expect(retryAfterExpiry.status).not.toBe(429);
+
+    const afterExpiry: any = await Order.findById(orderId)
+      .select("deliveryOtpFailedAttempts deliveryOtpLockedUntil")
+      .lean();
+    // An expired lock starts a fresh attempt window rather than carrying the
+    // previous locked window's failure count forward.
+    expect(afterExpiry.deliveryOtpFailedAttempts).toBe(1);
+  }, 120_000);
 });

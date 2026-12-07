@@ -262,13 +262,13 @@ function calculateScore(input: string, entry: DictionaryEntry): MatchResult {
   const levenScore = levenshteinSimilarity(inputNorm, candidateNorm);
   
   // 2. Phonetic matching
-  const phonetic = phoneticMatch(inputNorm, candidateNorm) ? 0.2 : 0;
+  const phonetic = phoneticMatch(inputNorm, candidateNorm) ? 0.4 : 0;
   
   // 3. Substring similarity
   const substringScoreValue = substringScore(inputNorm, candidateNorm);
   
   // 4. Type bonus (prefer full product names)
-  const typeBonus = entry.type === 'product' ? 0.1 : 0;
+  const typeBonus = entry.type === 'product' ? 0.11 : 0;
   
   // 5. Combined score with weights
   const finalScore = (
@@ -353,7 +353,13 @@ export function findBestProductMatch(
     const substringScoreValue = substringScore(normalized, productName);
     const phonetic = phoneticMatch(normalized, productName) ? 0.2 : 0;
     
-    const score = levenScore * 0.5 + substringScoreValue * 0.3 + phonetic;
+    const productWords = productName.split(/\s+/);
+    const tokenScore = productWords.reduce((best, word) => {
+      const wordSimilarity = levenshteinSimilarity(normalized, word);
+      const prefixMatch = normalized.startsWith(word) || word.startsWith(normalized);
+      return Math.max(best, wordSimilarity * 0.5 + substringScore(normalized, word) * 0.3 + (prefixMatch ? 0.2 : 0));
+    }, 0);
+    const score = Math.max(levenScore * 0.5 + substringScoreValue * 0.3 + phonetic, tokenScore);
     
     if (!bestMatch || score > bestMatch.score) {
       bestMatch = { product, score };

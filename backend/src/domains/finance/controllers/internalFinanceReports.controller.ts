@@ -69,7 +69,7 @@ export async function getRevenueLedgerHandler(req: Request, res: Response) {
     limit,
   });
 
-  return res.status(200).json({ rows: out.rows });
+  return res.status(200).json({ rows: out.rows, truncated: out.truncated });
 }
 
 export async function getRevenueLedgerCsvHandler(req: Request, res: Response) {
@@ -89,6 +89,7 @@ export async function getRevenueLedgerCsvHandler(req: Request, res: Response) {
   });
 
   const filename = `finance-revenue-ledger-${new Date().toISOString().slice(0, 10)}.csv`;
+  res.setHeader("X-Results-Truncated", String(out.truncated));
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
 
@@ -138,7 +139,7 @@ export async function getRefundLedgerHandler(req: Request, res: Response) {
     limit,
   });
 
-  return res.status(200).json({ rows: out.rows });
+  return res.status(200).json({ rows: out.rows, truncated: out.truncated });
 }
 
 export async function getRefundLedgerCsvHandler(req: Request, res: Response) {
@@ -158,6 +159,7 @@ export async function getRefundLedgerCsvHandler(req: Request, res: Response) {
   });
 
   const filename = `finance-refund-ledger-${new Date().toISOString().slice(0, 10)}.csv`;
+  res.setHeader("X-Results-Truncated", String(out.truncated));
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
 
@@ -273,7 +275,7 @@ export async function getGatewayPerformanceHandler(req: Request, res: Response) 
     limit,
   });
 
-  return res.status(200).json({ rows: out.rows });
+  return res.status(200).json({ rows: out.rows, truncated: out.truncated });
 }
 
 export async function getGatewayPerformanceCsvHandler(req: Request, res: Response) {
@@ -291,6 +293,7 @@ export async function getGatewayPerformanceCsvHandler(req: Request, res: Respons
   });
 
   const filename = `finance-gateway-performance-${new Date().toISOString().slice(0, 10)}.csv`;
+  res.setHeader("X-Results-Truncated", String(out.truncated));
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
 

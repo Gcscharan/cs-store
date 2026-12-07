@@ -167,8 +167,9 @@ describe('Stock Monitoring Integration Logic', () => {
       // Verify evaluateStockLevel is called
       expect(orderBuilderContent).toContain('stockMonitorService.evaluateStockLevel');
       
-      // Verify non-blocking pattern with .catch()
-      expect(orderBuilderContent).toContain('.catch(error =>');
+      // The monitor runs after the reservation transaction, guarded by try/catch,
+      // so alert failures cannot roll back or fail order creation.
+      expect(orderBuilderContent).toContain('catch (monitorError');
       expect(orderBuilderContent).toContain('Stock monitoring failed (non-blocking)');
     });
   });

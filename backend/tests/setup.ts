@@ -1,4 +1,3 @@
-import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { jest } from "@jest/globals";
 import { initializeTestMocks } from "./helpers/mocks";
@@ -74,13 +73,16 @@ jest.mock("redis", () => ({
         const k = String(key);
         const kv = getKv();
         const expiries = getExpiries();
+        isExpired(k);
+        if ((opts?.NX || opts?.nx) && kv.has(k)) return null;
         kv.set(k, String(value));
-        if (opts && typeof opts === "object" && Number.isFinite(Number((opts as any).EX))) {
-          expiries.set(k, Date.now() + Number((opts as any).EX) * 1000);
+        const ttlSeconds = opts && typeof opts === "object" ? Number(opts.EX ?? opts.ex) : Number.NaN;
+        if (Number.isFinite(ttlSeconds) && ttlSeconds > 0) {
+          expiries.set(k, Date.now() + ttlSeconds * 1000);
         } else {
           expiries.delete(k);
         }
-        return true;
+        return "OK";
       }),
       del: jest.fn(async (key: string) => {
         const k = String(key);
@@ -104,6 +106,21 @@ jest.mock("redis", () => ({
       hSet: jest.fn(async () => true),
       hGetAll: jest.fn(async () => ({})),
       hDel: jest.fn(async () => 1),
+      multi: jest.fn(() => {
+        const commands: Array<() => Promise<unknown>> = [];
+        const transaction: any = {
+          set: (key: string, value: string, opts?: any) => {
+            commands.push(() => client.set(key, value, opts));
+            return transaction;
+          },
+          del: (key: string) => {
+            commands.push(() => client.del(key));
+            return transaction;
+          },
+          exec: jest.fn(async () => Promise.all(commands.map((command) => command()))),
+        };
+        return transaction;
+      }),
       incr: jest.fn(async (key: string) => {
         const k = String(key);
         isExpired(k);
@@ -169,6 +186,105 @@ jest.mock("redis", () => ({
     return client;
   }),
 }));
+
+
+// Queue code uses ioredis, which is separate from node-redis. Keep it fully
+// in-memory in tests so no process can connect to a developer Redis instance.
+jest.mock("ioredis", () => {
+  const getKv = (): Map<string, string> => {
+    const gAny = globalThis as any;
+    if (!gAny.__redisKv) gAny.__redisKv = new Map<string, string>();
+    return gAny.__redisKv;
+  };
+  const getExpiries = (): Map<string, number> => {
+    const gAny = globalThis as any;
+    if (!gAny.__redisExpiries) gAny.__redisExpiries = new Map<string, number>();
+    return gAny.__redisExpiries;
+  };
+  const isExpired = (key: string): boolean => {
+    const expiry = getExpiries().get(key);
+    if (!expiry || Date.now() <= expiry) return false;
+    getKv().delete(key);
+    getExpiries().delete(key);
+    return true;
+  };
+
+  class MockIORedis {
+    status = "ready";
+    options: Record<string, unknown> = {};
+    constructor(..._args: unknown[]) {}
+    on(_event: string, _listener: (...args: any[]) => void) { return this; }
+    once(_event: string, _listener: (...args: any[]) => void) { return this; }
+    off(_event: string, _listener: (...args: any[]) => void) { return this; }
+    async connect() { this.status = "ready"; return "OK"; }
+    async quit() { this.status = "end"; return "OK"; }
+    disconnect() { this.status = "end"; }
+    async ping() { return "PONG"; }
+    async get(key: string) { isExpired(key); return getKv().get(key) ?? null; }
+    async set(key: string, value: string, ...options: any[]) {
+      isExpired(key);
+      const flags = options.map((option) => String(option).toUpperCase());
+      const objectOptions = options.find((option) => option && typeof option === "object") || {};
+      if ((flags.includes("NX") || objectOptions.NX || objectOptions.nx) && getKv().has(key)) return null;
+      getKv().set(key, String(value));
+      const exIndex = flags.indexOf("EX");
+      const ttl = exIndex >= 0 ? Number(options[exIndex + 1]) : Number(objectOptions.EX ?? objectOptions.ex);
+      if (Number.isFinite(ttl) && ttl > 0) getExpiries().set(key, Date.now() + ttl * 1000);
+      else getExpiries().delete(key);
+      return "OK";
+    }
+    async del(...keys: string[]) {
+      let removed = 0;
+      for (const key of keys) {
+        if (getKv().delete(key)) removed += 1;
+        getExpiries().delete(key);
+      }
+      return removed;
+    }
+    async exists(key: string) { isExpired(key); return getKv().has(key) ? 1 : 0; }
+    async expire(key: string, seconds: number) {
+      if (!getKv().has(key)) return 0;
+      getExpiries().set(key, Date.now() + Number(seconds) * 1000);
+      return 1;
+    }
+    async ttl(key: string) {
+      isExpired(key);
+      if (!getKv().has(key)) return -2;
+      const expiry = getExpiries().get(key);
+      return expiry ? Math.max(0, Math.floor((expiry - Date.now()) / 1000)) : -1;
+    }
+    async incr(key: string) {
+      const value = Number(getKv().get(key) || 0) + 1;
+      getKv().set(key, String(value));
+      return value;
+    }
+    async incrby(key: string, by: number) {
+      const value = Number(getKv().get(key) || 0) + Number(by);
+      getKv().set(key, String(value));
+      return value;
+    }
+    async decr(key: string) { return this.incrby(key, -1); }
+    async hgetall(_key: string) { return {}; }
+    async hget(_key: string, _field: string) { return null; }
+    async hset(_key: string, _field: string, _value: string) { return 1; }
+    async zadd(_key: string, ..._args: any[]) { return 1; }
+    async zrange(_key: string, _start: number, _stop: number) { return []; }
+    duplicate() { return new MockIORedis(); }
+    defineCommand(name: string) { (this as any)[name] = jest.fn(async () => 1); }
+    multi() {
+      const queued: Array<() => Promise<unknown>> = [];
+      const transaction: any = {};
+      for (const name of ["set", "get", "del", "expire", "incr", "incrby", "hset", "hget", "zadd", "zrange"]) {
+        transaction[name] = (...args: any[]) => { queued.push(() => (this as any)[name](...args)); return transaction; };
+      }
+      transaction.exec = async () => Promise.all(queued.map((command) => command())).then((values) => values.map((value) => [null, value]));
+      return transaction;
+    }
+    pipeline() { return this.multi(); }
+  }
+
+  return { __esModule: true, default: MockIORedis };
+});
 
 jest.mock("uuid", () => {
   let counter = 0;

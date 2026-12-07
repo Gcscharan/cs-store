@@ -87,6 +87,15 @@ export const requireReviewOwnership = async (
       });
     }
 
+    if (review.productId !== req.params.productId) {
+      return res.status(404).json({
+        error: {
+          code: 'REVIEW_NOT_FOUND',
+          message: 'Review not found'
+        }
+      });
+    }
+
     // Check if user is admin (admins can modify any review)
     const isAdmin = userRole === 'admin';
     
@@ -154,6 +163,15 @@ export const requireReviewDeletePermission = async (
     // Find the review
     const review = await Review.findById(reviewId);
     if (!review) {
+      return res.status(404).json({
+        error: {
+          code: 'REVIEW_NOT_FOUND',
+          message: 'Review not found'
+        }
+      });
+    }
+
+    if (review.productId !== req.params.productId) {
       return res.status(404).json({
         error: {
           code: 'REVIEW_NOT_FOUND',

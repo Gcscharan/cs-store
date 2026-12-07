@@ -306,9 +306,9 @@ describe('Multi-Attempt Failure Flow — Integration Tests (Task 19)', () => {
       expect(result.attemptStateCleared).toBe(true);
     });
 
-    it('queued escalation passes VALID_TRANSITIONS check during replay', () => {
-      // 'escalated' must be a valid transition from 'arrived'
-      expect(VALID_TRANSITIONS['arrived']).toContain('escalated');
+    it('queued failed-delivery report passes VALID_TRANSITIONS check during replay', () => {
+      // The supported one-shot failure endpoint moves ARRIVED orders to FAILED.
+      expect(VALID_TRANSITIONS['arrived']).toContain('failed');
     });
 
     it('409 conflict on replay is silently discarded', async () => {

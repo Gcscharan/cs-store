@@ -218,7 +218,14 @@ export async function getExperimentResults(
     const srmCheck = checkSRM(variantCounts, 0.5, 0.05);
 
     // 🔥 HARDENING CHECK 3: Guardrail Metrics
-    const baselineVariant = Object.keys(variants)[0] || 'A';
+    // Mongo aggregation does not guarantee `$group` result order. Use the
+    // experiment's declared variant order so the baseline cannot flip between
+    // runs and silently reverse latency/accuracy comparisons.
+    const experiment = await Experiment.findOne({ name: experimentName })
+      .select('variants')
+      .lean();
+    const configuredBaseline = experiment?.variants?.find((variant) => Boolean(variants[variant]));
+    const baselineVariant = configuredBaseline || (variants.A ? 'A' : Object.keys(variants).sort()[0] || 'A');
     const guardrailCheck = checkGuardrails(variants, baselineVariant, {
       maxLatencyIncrease: 1.2,
       minAccuracyRatio: 0.95,

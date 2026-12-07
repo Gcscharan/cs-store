@@ -1,3 +1,4 @@
+/** @vitest-environment jsdom */
 /**
  * Unit tests for useAdminSocket hook
  *
@@ -166,14 +167,14 @@ describe("useAdminSocket", () => {
   // -------------------------------------------------------------------------
   // 4.8 — invalidates admin cache tags on reconnect
   // -------------------------------------------------------------------------
-  it("invalidates AdminOrders and AdminRiders tags on reconnect", () => {
+  it("invalidates the query tags used by admin data on reconnect", () => {
     renderHook(() => useAdminSocket());
 
     act(() => {
       mockSocket._trigger("reconnect");
     });
 
-    expect(mockInvalidateTags).toHaveBeenCalledWith(["AdminOrders", "AdminRiders"]);
+    expect(mockInvalidateTags).toHaveBeenCalledWith(["Order", "DeliveryProfile", "Product"]);
     expect(mockDispatch).toHaveBeenCalledWith({ type: "invalidateTags" });
   });
 

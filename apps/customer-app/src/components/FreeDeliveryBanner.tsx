@@ -6,11 +6,13 @@ interface FreeDeliveryBannerProps {
   threshold: number;
   style?: ViewStyle;
   urgency?: boolean;
+  serverIsFreeDelivery?: boolean;
 }
 
-export const FreeDeliveryBanner: React.FC<FreeDeliveryBannerProps> = ({ cartTotal, threshold, style, urgency = false }) => {
+export const FreeDeliveryBanner: React.FC<FreeDeliveryBannerProps> = ({ cartTotal, threshold, style, urgency = false, serverIsFreeDelivery }) => {
+  const isUnlocked = serverIsFreeDelivery ?? cartTotal >= threshold;
   const remaining = Math.max(0, threshold - cartTotal);
-  const progress = Math.min(cartTotal / threshold, 1);
+  const progress = isUnlocked ? 1 : Math.min(cartTotal / threshold, 1);
   
   const animatedWidth = useRef(new Animated.Value(0)).current;
 
@@ -25,7 +27,7 @@ export const FreeDeliveryBanner: React.FC<FreeDeliveryBannerProps> = ({ cartTota
   const formatPrice = (amount: number) => 
     `₹${amount.toLocaleString('en-IN')}`;
 
-  const message = cartTotal >= threshold 
+  const message = isUnlocked
     ? '🎉 You unlocked FREE delivery!' 
     : `Add ${formatPrice(remaining)} more for FREE delivery`;
 
@@ -34,7 +36,7 @@ export const FreeDeliveryBanner: React.FC<FreeDeliveryBannerProps> = ({ cartTota
   return (
     <View style={[styles.banner, style]}>
       <Text style={styles.bannerTitle}>
-        {cartTotal >= threshold ? '🎉 Free Delivery Unlocked' : '🚚 Free Delivery'}
+        {isUnlocked ? '🎉 Free Delivery Unlocked' : '🚚 Free Delivery'}
       </Text>
 
       <Text style={styles.bannerSubtitle}>

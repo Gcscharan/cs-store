@@ -68,4 +68,28 @@ LedgerEntrySchema.index(
   }
 );
 
+// Ledger rows represent observed gateway money events and are append-only.
+// Keep creation paths (including create/insertMany) available; block mutation
+// through Mongoose query APIs so application code cannot rewrite history.
+const immutableLedgerError = () => new Error("LedgerEntry is append-only");
+for (const operation of ["updateOne", "updateMany", "findOneAndUpdate", "findOneAndReplace", "replaceOne"] as const) {
+  LedgerEntrySchema.pre(operation, function () {
+    throw immutableLedgerError();
+  });
+}
+for (const operation of ["deleteOne", "deleteMany", "findOneAndDelete"] as const) {
+  LedgerEntrySchema.pre(operation, function () {
+    throw immutableLedgerError();
+  });
+}
+LedgerEntrySchema.pre("deleteOne", { document: true, query: false }, function () {
+  throw immutableLedgerError();
+});
+LedgerEntrySchema.pre("save", function () {
+  if (!this.isNew && this.isModified()) throw immutableLedgerError();
+});
+LedgerEntrySchema.pre("bulkWrite", function () {
+  throw immutableLedgerError();
+});
+
 export const LedgerEntry = mongoose.model<ILedgerEntry>("LedgerEntry", LedgerEntrySchema);

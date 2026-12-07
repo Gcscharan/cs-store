@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -28,12 +28,12 @@ type RouteParams = { product: any };
 type ImageEntry =
   | { kind: 'existing'; url: string; removed: boolean }
   | { kind: 'uploading'; localUri: string; abort: AbortController }
-  | { kind: 'uploaded'; url: string };
+  | { kind: 'uploaded'; url: string; publicId?: string };
 
 type VideoEntry =
   | { kind: 'existing'; url: string; thumbnail?: string; duration?: number; removed: boolean }
   | { kind: 'uploading'; localUri: string; abort: AbortController }
-  | { kind: 'uploaded'; url: string; thumbnail?: string; duration?: number };
+  | { kind: 'uploaded'; url: string; publicId?: string; thumbnail?: string; duration?: number };
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -53,6 +53,26 @@ const extractImageUrl = (img: any): string | null => {
     img.variants?.thumb ||
     null
   );
+};
+
+const deleteUnattachedProductMedia = async (
+  kind: 'image' | 'video',
+  publicId: string,
+): Promise<void> => {
+  const { storage } = await import('../../utils/storage');
+  const token = await storage.getItem('accessToken');
+  if (!token) return;
+
+  // The server refuses deletion while a product still references an asset, so
+  // this is also safe when an update committed but its response was lost.
+  await fetch(`${BASE_URL}/uploads/${kind === 'image' ? 'images' : 'videos'}`, {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ publicId }),
+  });
 };
 
 // ─── Section Container ────────────────────────────────────────────────────────
@@ -223,6 +243,27 @@ const AdminEditProductScreen: React.FC = () => {
     return null;
   });
 
+  const imagesRef = useRef(images);
+  const videoRef = useRef(video);
+  const keepUploadedAssetsRef = useRef(false);
+
+  useEffect(() => {
+    imagesRef.current = images;
+    videoRef.current = video;
+  }, [images, video]);
+
+  useEffect(() => () => {
+    if (keepUploadedAssetsRef.current) return;
+    const imageIds = imagesRef.current
+      .filter((entry): entry is Extract<ImageEntry, { kind: 'uploaded' }> => entry.kind === 'uploaded')
+      .map(entry => entry.publicId)
+      .filter((id): id is string => Boolean(id));
+    const currentVideo = videoRef.current;
+    const videoId = currentVideo?.kind === 'uploaded' ? currentVideo.publicId : undefined;
+    imageIds.forEach(id => { void deleteUnattachedProductMedia('image', id).catch(() => undefined); });
+    if (videoId) void deleteUnattachedProductMedia('video', videoId).catch(() => undefined);
+  }, []);
+
   const isUploading = images.some(img => img.kind === 'uploading') || (video?.kind === 'uploading');
   const activeImages = images.filter(img => !(img.kind === 'existing' && img.removed));
   const atLimit = activeImages.length >= MAX_IMAGES;
@@ -344,16 +385,20 @@ const AdminEditProductScreen: React.FC = () => {
       if (!response.ok) throw new Error(`Upload failed: ${response.status}`);
 
       const data = await response.json();
-      const uploadedUrls: string[] = data.images.map((img: any) => img.url);
+      if (!Array.isArray(data?.images) || data.images.length !== toUpload.length ||
+          data.images.some((img: any) => typeof img?.url !== 'string' || !img.url.trim())) {
+        throw new Error('Image upload response was incomplete');
+      }
 
       setImages(prev => {
         // Remove placeholders, add uploaded
         const withoutPlaceholders = prev.filter(
           img => !(img.kind === 'uploading' && placeholders.some(p => (img as any).localUri === p.localUri))
         );
-        const newUploaded: ImageEntry[] = uploadedUrls.map(url => ({
+        const newUploaded: ImageEntry[] = data.images.map((img: any) => ({
           kind: 'uploaded',
-          url,
+          url: img.url,
+          publicId: typeof img.publicId === 'string' ? img.publicId : undefined,
         }));
         return [...withoutPlaceholders, ...newUploaded];
       });
@@ -370,19 +415,25 @@ const AdminEditProductScreen: React.FC = () => {
   }, [atLimit, activeImages.length]);
 
   const removeImage = useCallback((index: number) => {
-    setImages(prev => {
-      const img = prev[index];
-      if (!img) return prev;
-      if (img.kind === 'existing') {
-        return prev.map((item, i) =>
-          i === index ? { ...item, removed: true } : item
-        ) as ImageEntry[];
-      }
-      if (img.kind === 'uploading') {
-        img.abort.abort();
-      }
-      return prev.filter((_, i) => i !== index);
-    });
+    const target = imagesRef.current[index];
+    if (!target) return;
+    if (target.kind === 'existing') {
+      setImages(prev => prev.map((item, i) =>
+        i === index ? { ...item, removed: true } : item
+      ) as ImageEntry[]);
+      return;
+    }
+    if (target.kind === 'uploading') {
+      // A batch shares one AbortController. Remove every placeholder owned by
+      // that aborted request so the screen cannot remain permanently uploading.
+      target.abort.abort();
+      setImages(prev => prev.filter(item => !(item.kind === 'uploading' && item.abort === target.abort)));
+      return;
+    }
+    setImages(prev => prev.filter((_, i) => i !== index));
+    if (target.publicId) {
+      void deleteUnattachedProductMedia('image', target.publicId).catch(() => undefined);
+    }
   }, []);
 
   // ── Video upload ─────────────────────────────────────────────────────────────
@@ -435,12 +486,21 @@ const AdminEditProductScreen: React.FC = () => {
       if (!response.ok) throw new Error(`Upload failed: ${response.status}`);
 
       const data = await response.json();
+      // The mounted /uploads/video route returns the video object at the top
+      // level (unlike the legacy single-image route). Accept the wrapper only
+      // for compatibility with older servers, but require a usable URL before
+      // treating the upload as successful.
+      const uploadedVideo = data?.video ?? data;
+      if (typeof uploadedVideo?.url !== 'string' || !uploadedVideo.url.trim()) {
+        throw new Error('Video upload response did not contain a URL');
+      }
 
       setVideo({
         kind: 'uploaded',
-        url: data.video.url,
-        thumbnail: data.video.thumbnail,
-        duration: data.video.duration,
+        url: uploadedVideo.url,
+        publicId: typeof uploadedVideo.publicId === 'string' ? uploadedVideo.publicId : undefined,
+        thumbnail: uploadedVideo.thumbnail,
+        duration: uploadedVideo.duration,
       });
     } catch (err: any) {
       if (err.name === 'AbortError') return;
@@ -464,6 +524,9 @@ const AdminEditProductScreen: React.FC = () => {
               setVideo(null);
             } else {
               setVideo(null);
+              if (video.publicId) {
+                void deleteUnattachedProductMedia('video', video.publicId).catch(() => undefined);
+              }
             }
           }
         },
@@ -511,6 +574,7 @@ const AdminEditProductScreen: React.FC = () => {
         video: finalVideo,
       }).unwrap();
 
+      keepUploadedAssetsRef.current = true;
       navigation.goBack();
     } catch (err: any) {
       Alert.alert('Update failed', err?.data?.message || 'Please try again.');
@@ -552,6 +616,11 @@ const AdminEditProductScreen: React.FC = () => {
         images: finalImages,
         video: finalVideo,
       }).unwrap();
+
+      // The product now references these uploads even if publish validation
+      // fails. Keep them; the media delete endpoint will also refuse removal
+      // while attached.
+      keepUploadedAssetsRef.current = true;
 
       // Then publish
       await publishProduct(String(product._id)).unwrap();

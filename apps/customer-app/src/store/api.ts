@@ -3,9 +3,6 @@ import * as SecureStore from 'expo-secure-store';
 import type { RootState } from './index';
 import { BASE_URL } from '../api/baseApi';
 
-// After this change run: npx expo start -c
-console.log("🔥 FINAL API BASE URL (RTK Query):", BASE_URL);
-
 export const api = createApi({
   reducerPath: 'legacyApi',
   baseQuery: fetchBaseQuery({

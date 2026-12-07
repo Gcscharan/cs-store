@@ -18,6 +18,7 @@
  */
 
 import { logger } from "../../../utils/logger";
+import { v4 as uuidv4 } from "uuid";
 import PushRetry, { IPushRetry } from "../../../models/PushRetry";
 import Notification from "../../../models/Notification";
 import { sendPush, PushMessage } from "./pushGateway";
@@ -38,6 +39,9 @@ export const MAX_RETRY_ATTEMPTS = 5;
 
 /** Polling interval in milliseconds (30 seconds) */
 export const POLL_INTERVAL_MS = 30 * 1000;
+
+/** Recover a retry claim if a worker exits while processing it. */
+export const RETRY_CLAIM_LEASE_MS = 5 * 60 * 1000;
 
 let started = false;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -81,8 +85,7 @@ export async function enqueuePushRetry(params: {
 
     if (!nextAttemptAt) {
       logger.error("[PushRetryWorker] Cannot calculate next retry time", {
-        notificationId: params.notificationId,
-        userId: params.userId,
+        errorClass: "RetryScheduleUnavailable",
       });
       return;
     }
@@ -100,16 +103,11 @@ export async function enqueuePushRetry(params: {
     });
 
     logger.info("[PushRetryWorker] Enqueued push retry", {
-      notificationId: params.notificationId,
-      userId: params.userId,
       nextAttemptAt: nextAttemptAt.toISOString(),
-      error: params.error,
     });
   } catch (err) {
     logger.error("[PushRetryWorker] Failed to enqueue push retry", {
-      error: err instanceof Error ? err.message : String(err),
-      notificationId: params.notificationId,
-      userId: params.userId,
+      errorClass: err instanceof Error ? err.name : "UnknownError",
     });
   }
 }
@@ -120,37 +118,56 @@ export async function enqueuePushRetry(params: {
  * Processes a single retry attempt for a pending push notification.
  */
 async function processRetry(retry: IPushRetry): Promise<void> {
-  const retryId = retry._id.toString();
-  const userId = retry.userId.toString();
-  const notificationId = retry.notificationId.toString();
+  const now = new Date();
+  const claimToken = uuidv4();
+  const claimedRetry = await PushRetry.findOneAndUpdate(
+    {
+      _id: retry._id,
+      $or: [
+        { status: "pending", nextAttemptAt: { $lte: now } },
+        {
+          status: "processing",
+          claimedAt: { $lte: new Date(now.getTime() - RETRY_CLAIM_LEASE_MS) },
+        },
+      ],
+    },
+    { $set: { status: "processing", claimedAt: now, claimToken } },
+    { new: true }
+  );
+
+  // Another worker owns this retry, or it is no longer due.
+  if (!claimedRetry) return;
+
+  const retryId = claimedRetry._id.toString();
+  const userId = claimedRetry.userId.toString();
+  const notificationId = claimedRetry.notificationId.toString();
 
   logger.info("[PushRetryWorker] Processing retry", {
     retryId,
-    userId,
-    notificationId,
-    attempt: retry.attempts + 1,
+    attempt: claimedRetry.attempts + 1,
   });
 
   try {
     // Attempt push delivery
     const pushMessage: PushMessage = {
       userId,
-      title: retry.title,
-      body: retry.body,
-      data: retry.data || {},
+      title: claimedRetry.title,
+      body: claimedRetry.body,
+      data: claimedRetry.data || {},
     };
 
     await sendPush(pushMessage);
 
     // Success — mark as succeeded
     await PushRetry.updateOne(
-      { _id: retry._id },
+      { _id: claimedRetry._id, status: "processing", claimToken },
       {
         $set: {
           status: "succeeded",
           lastError: null,
         },
         $inc: { attempts: 1 },
+        $unset: { claimedAt: 1, claimToken: 1 },
       }
     );
 
@@ -171,56 +188,53 @@ async function processRetry(retry: IPushRetry): Promise<void> {
 
     logger.info("[PushRetryWorker] Retry succeeded", {
       retryId,
-      userId,
-      notificationId,
       totalAttempts: retry.attempts + 1,
     });
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
-    const newAttempts = retry.attempts + 1;
+    const newAttempts = claimedRetry.attempts + 1;
 
     if (newAttempts >= MAX_RETRY_ATTEMPTS) {
       // Dead-letter — all retries exhausted
       await PushRetry.updateOne(
-        { _id: retry._id },
+        { _id: claimedRetry._id, status: "processing", claimToken },
         {
           $set: {
             status: "dead_letter",
             lastError: errorMsg,
             attempts: newAttempts,
           },
+          $unset: { claimedAt: 1, claimToken: 1 },
         }
       );
 
       logger.opsAlert("[PushRetryWorker] Push retry exhausted — moved to dead letter", {
         retryId,
-        userId,
-        notificationId,
         totalAttempts: newAttempts,
-        lastError: errorMsg,
+        errorClass: err instanceof Error ? err.name : "UnknownError",
       });
     } else {
       // Schedule next retry
       const nextAttemptAt = calculateNextRetryAt(newAttempts);
 
       await PushRetry.updateOne(
-        { _id: retry._id },
+        { _id: claimedRetry._id, status: "processing", claimToken },
         {
           $set: {
+            status: "pending",
             attempts: newAttempts,
             nextAttemptAt,
             lastError: errorMsg,
           },
+          $unset: { claimedAt: 1, claimToken: 1 },
         }
       );
 
       logger.warn("[PushRetryWorker] Retry failed, scheduled next attempt", {
         retryId,
-        userId,
-        notificationId,
         attempt: newAttempts,
         nextAttemptAt: nextAttemptAt?.toISOString(),
-        error: errorMsg,
+        errorClass: err instanceof Error ? err.name : "UnknownError",
       });
     }
   }
@@ -231,11 +245,15 @@ async function processRetry(retry: IPushRetry): Promise<void> {
  */
 async function tick(): Promise<void> {
   const now = new Date();
+  const staleBefore = new Date(now.getTime() - RETRY_CLAIM_LEASE_MS);
 
-  // Find pending retries where nextAttemptAt <= now
+  // Discover due work and claims whose owning process may have crashed. The
+  // atomic claim inside processRetry is authoritative across ticks/instances.
   const dueRetries = await PushRetry.find({
-    status: "pending",
-    nextAttemptAt: { $lte: now },
+    $or: [
+      { status: "pending", nextAttemptAt: { $lte: now } },
+      { status: "processing", claimedAt: { $lte: staleBefore } },
+    ],
   })
     .sort({ nextAttemptAt: 1 })
     .limit(50) // Process up to 50 retries per tick to avoid blocking
@@ -256,7 +274,7 @@ async function tick(): Promise<void> {
     } catch (err) {
       logger.error("[PushRetryWorker] Unexpected error processing retry", {
         retryId: retry._id.toString(),
-        error: err instanceof Error ? err.message : String(err),
+        errorClass: err instanceof Error ? err.name : "UnknownError",
       });
     }
   }
@@ -310,7 +328,7 @@ async function safeTick(): Promise<void> {
     await tick();
   } catch (err) {
     logger.error("[PushRetryWorker] Tick error", {
-      error: err instanceof Error ? err.message : String(err),
+      errorClass: err instanceof Error ? err.name : "UnknownError",
     });
   }
 }

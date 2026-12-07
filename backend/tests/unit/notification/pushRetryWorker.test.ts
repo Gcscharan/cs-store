@@ -18,6 +18,7 @@ jest.mock("../../../src/models/PushRetry", () => {
   const mockCreate = jest.fn();
   const mockFind = jest.fn();
   const mockUpdateOne = jest.fn();
+  const mockFindOneAndUpdate = jest.fn();
 
   return {
     __esModule: true,
@@ -25,6 +26,7 @@ jest.mock("../../../src/models/PushRetry", () => {
       create: mockCreate,
       find: mockFind,
       updateOne: mockUpdateOne,
+      findOneAndUpdate: mockFindOneAndUpdate,
     },
   };
 });
@@ -59,6 +61,7 @@ const mockSendPush = sendPush as jest.Mock;
 const mockPushRetryCreate = (PushRetry as any).create as jest.Mock;
 const mockPushRetryFind = (PushRetry as any).find as jest.Mock;
 const mockPushRetryUpdateOne = (PushRetry as any).updateOne as jest.Mock;
+const mockPushRetryFindOneAndUpdate = (PushRetry as any).findOneAndUpdate as jest.Mock;
 const mockNotificationUpdateOne = (Notification as any).updateOne as jest.Mock;
 
 describe("PushRetryWorker", () => {
@@ -211,12 +214,94 @@ describe("PushRetryWorker", () => {
   });
 
   describe("_processRetry — success path", () => {
+    it("atomically claims a due retry before sending and guards completion with its claim token", async () => {
+      const retry = createMockRetry({ attempts: 1 });
+      mockPushRetryFindOneAndUpdate.mockResolvedValue({ ...retry, claimToken: "claim-1" });
+      mockSendPush.mockResolvedValue(undefined);
+      mockPushRetryUpdateOne.mockResolvedValue({ modifiedCount: 1 });
+
+      await _processRetry(retry);
+
+      expect(mockPushRetryFindOneAndUpdate).toHaveBeenCalledTimes(1);
+      const [claimFilter, claimUpdate] = mockPushRetryFindOneAndUpdate.mock.calls[0];
+      expect(claimFilter._id).toBe(retry._id);
+      expect(claimFilter.$or).toEqual(expect.arrayContaining([
+        expect.objectContaining({ status: "pending", nextAttemptAt: { $lte: expect.any(Date) } }),
+        expect.objectContaining({ status: "processing", claimedAt: { $lte: expect.any(Date) } }),
+      ]));
+      expect(claimUpdate.$set).toEqual(expect.objectContaining({
+        status: "processing",
+        claimedAt: expect.any(Date),
+        claimToken: expect.any(String),
+      }));
+      expect(mockSendPush).toHaveBeenCalledTimes(1);
+      const [completionFilter] = mockPushRetryUpdateOne.mock.calls[0];
+      const generatedClaimToken = claimUpdate.$set.claimToken;
+      expect(completionFilter).toEqual(expect.objectContaining({
+        _id: retry._id,
+        status: "processing",
+        claimToken: generatedClaimToken,
+      }));
+    });
+
+    it("does not send when another worker already owns the retry lease", async () => {
+      const retry = createMockRetry({ attempts: 0 });
+      mockPushRetryFindOneAndUpdate.mockResolvedValue(null);
+
+      await _processRetry(retry);
+
+      expect(mockPushRetryFindOneAndUpdate).toHaveBeenCalledTimes(1);
+      expect(mockSendPush).not.toHaveBeenCalled();
+      expect(mockPushRetryUpdateOne).not.toHaveBeenCalled();
+    });
+
+    it("sends at most once when two workers race to claim the same retry", async () => {
+      const retry = createMockRetry({ attempts: 2 });
+      let claimed = false;
+      mockPushRetryFindOneAndUpdate.mockImplementation(async (_filter, update) => {
+        if (claimed) return null;
+        claimed = true;
+        return { ...retry, claimToken: update.$set.claimToken };
+      });
+      mockSendPush.mockResolvedValue(undefined);
+      mockPushRetryUpdateOne.mockResolvedValue({ modifiedCount: 1 });
+
+      await Promise.all([_processRetry(retry), _processRetry(retry)]);
+
+      expect(mockPushRetryFindOneAndUpdate).toHaveBeenCalledTimes(2);
+      expect(mockSendPush).toHaveBeenCalledTimes(1);
+      expect(mockPushRetryUpdateOne).toHaveBeenCalledTimes(1);
+    });
+
+    it("can reclaim a stale processing lease but not a fresh one", async () => {
+      const retry = createMockRetry({ status: "processing", claimedAt: new Date(Date.now() - 10 * 60_000) });
+      mockPushRetryFindOneAndUpdate.mockResolvedValue({ ...retry, claimToken: "new-claim" });
+      mockSendPush.mockResolvedValue(undefined);
+      mockPushRetryUpdateOne.mockResolvedValue({ modifiedCount: 1 });
+
+      await _processRetry(retry);
+
+      const [claimFilter] = mockPushRetryFindOneAndUpdate.mock.calls[0];
+      const staleLeaseClause = claimFilter.$or.find((clause: any) => clause.status === "processing");
+      expect(staleLeaseClause.claimedAt.$lte).toBeInstanceOf(Date);
+      expect(mockSendPush).toHaveBeenCalledTimes(1);
+
+      const freshRetry = createMockRetry({
+        id: "fresh-processing",
+        status: "processing",
+        claimedAt: new Date(),
+      });
+      mockPushRetryFindOneAndUpdate.mockResolvedValueOnce(null);
+      await _processRetry(freshRetry);
+      expect(mockSendPush).toHaveBeenCalledTimes(1);
+    });
+
     it("should mark retry as succeeded when push delivery succeeds", async () => {
+      const retry = createMockRetry({ attempts: 2 });
+      mockPushRetryFindOneAndUpdate.mockResolvedValue({ ...retry, claimToken: "claim-success" });
       mockSendPush.mockResolvedValue(undefined);
       mockPushRetryUpdateOne.mockResolvedValue({ modifiedCount: 1 });
       mockNotificationUpdateOne.mockResolvedValue({ modifiedCount: 1 });
-
-      const retry = createMockRetry({ attempts: 2 });
 
       await _processRetry(retry);
 
@@ -227,21 +312,23 @@ describe("PushRetryWorker", () => {
         data: { orderId: "order-789" },
       });
 
+      const generatedClaimToken = mockPushRetryFindOneAndUpdate.mock.calls[0][1].$set.claimToken;
       expect(mockPushRetryUpdateOne).toHaveBeenCalledWith(
-        { _id: "retry-id" },
+        { _id: "retry-id", status: "processing", claimToken: generatedClaimToken },
         {
           $set: { status: "succeeded", lastError: null },
           $inc: { attempts: 1 },
+          $unset: { claimedAt: 1, claimToken: 1 },
         }
       );
     });
 
     it("should update notification lifecycle on success", async () => {
+      const retry = createMockRetry({ attempts: 1 });
+      mockPushRetryFindOneAndUpdate.mockResolvedValue({ ...retry, claimToken: "claim-success" });
       mockSendPush.mockResolvedValue(undefined);
       mockPushRetryUpdateOne.mockResolvedValue({ modifiedCount: 1 });
       mockNotificationUpdateOne.mockResolvedValue({ modifiedCount: 1 });
-
-      const retry = createMockRetry({ attempts: 1 });
 
       await _processRetry(retry);
 
@@ -260,20 +347,23 @@ describe("PushRetryWorker", () => {
   describe("_processRetry — failure path with retries remaining", () => {
     it("should schedule next retry when attempts < MAX_RETRY_ATTEMPTS", async () => {
       mockSendPush.mockRejectedValue(new Error("Network timeout"));
-      mockPushRetryUpdateOne.mockResolvedValue({ modifiedCount: 1 });
-
       const retry = createMockRetry({ attempts: 2 }); // After this failure, attempts becomes 3
+      mockPushRetryFindOneAndUpdate.mockResolvedValue({ ...retry, claimToken: "claim-fail" });
+      mockPushRetryUpdateOne.mockResolvedValue({ modifiedCount: 1 });
 
       await _processRetry(retry);
 
+      const generatedClaimToken = mockPushRetryFindOneAndUpdate.mock.calls[0][1].$set.claimToken;
       expect(mockPushRetryUpdateOne).toHaveBeenCalledWith(
-        { _id: "retry-id" },
+        { _id: "retry-id", status: "processing", claimToken: generatedClaimToken },
         {
           $set: {
+            status: "pending",
             attempts: 3,
             nextAttemptAt: expect.any(Date),
             lastError: "Network timeout",
           },
+          $unset: { claimedAt: 1, claimToken: 1 },
         }
       );
 
@@ -288,30 +378,32 @@ describe("PushRetryWorker", () => {
   describe("_processRetry — dead-letter path", () => {
     it("should move to dead_letter when attempts reach MAX_RETRY_ATTEMPTS", async () => {
       mockSendPush.mockRejectedValue(new Error("Server error"));
-      mockPushRetryUpdateOne.mockResolvedValue({ modifiedCount: 1 });
-
       // attempts = 4, after failure newAttempts = 5 which equals MAX_RETRY_ATTEMPTS
       const retry = createMockRetry({ attempts: 4 });
+      mockPushRetryFindOneAndUpdate.mockResolvedValue({ ...retry, claimToken: "claim-dead" });
+      mockPushRetryUpdateOne.mockResolvedValue({ modifiedCount: 1 });
 
       await _processRetry(retry);
 
+      const generatedClaimToken = mockPushRetryFindOneAndUpdate.mock.calls[0][1].$set.claimToken;
       expect(mockPushRetryUpdateOne).toHaveBeenCalledWith(
-        { _id: "retry-id" },
+        { _id: "retry-id", status: "processing", claimToken: generatedClaimToken },
         {
           $set: {
             status: "dead_letter",
             lastError: "Server error",
             attempts: 5,
           },
+          $unset: { claimedAt: 1, claimToken: 1 },
         }
       );
     });
 
     it("should move to dead_letter when already at max-1 attempts and fails again", async () => {
       mockSendPush.mockRejectedValue(new Error("Final failure"));
-      mockPushRetryUpdateOne.mockResolvedValue({ modifiedCount: 1 });
-
       const retry = createMockRetry({ attempts: 4 });
+      mockPushRetryFindOneAndUpdate.mockResolvedValue({ ...retry, claimToken: "claim-dead" });
+      mockPushRetryUpdateOne.mockResolvedValue({ modifiedCount: 1 });
 
       await _processRetry(retry);
 
@@ -334,8 +426,10 @@ describe("PushRetryWorker", () => {
       await _tick();
 
       expect(mockPushRetryFind).toHaveBeenCalledWith({
-        status: "pending",
-        nextAttemptAt: { $lte: expect.any(Date) },
+        $or: [
+          { status: "pending", nextAttemptAt: { $lte: expect.any(Date) } },
+          { status: "processing", claimedAt: { $lte: expect.any(Date) } },
+        ],
       });
     });
 
@@ -368,6 +462,10 @@ describe("PushRetryWorker", () => {
       mockSendPush.mockResolvedValue(undefined);
       mockPushRetryUpdateOne.mockResolvedValue({ modifiedCount: 1 });
       mockNotificationUpdateOne.mockResolvedValue({ modifiedCount: 1 });
+      mockPushRetryFindOneAndUpdate.mockImplementation(async (filter, update) => {
+        const retry = [retry1, retry2].find((item) => item._id === filter._id);
+        return retry ? { ...retry, claimToken: update.$set.claimToken } : null;
+      });
 
       await _tick();
 
@@ -394,6 +492,10 @@ describe("PushRetryWorker", () => {
 
       mockPushRetryUpdateOne.mockResolvedValue({ modifiedCount: 1 });
       mockNotificationUpdateOne.mockResolvedValue({ modifiedCount: 1 });
+      mockPushRetryFindOneAndUpdate.mockImplementation(async (filter, update) => {
+        const retry = [retry1, retry2].find((item) => item._id === filter._id);
+        return retry ? { ...retry, claimToken: update.$set.claimToken } : null;
+      });
 
       await _tick();
 
@@ -435,7 +537,7 @@ describe("PushRetryWorker", () => {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function createMockRetry(opts: { id?: string; attempts?: number } = {}): any {
+function createMockRetry(opts: { id?: string; attempts?: number; status?: string; claimedAt?: Date } = {}): any {
   return {
     _id: opts.id || "retry-id",
     notificationId: "notif-123",
@@ -446,6 +548,7 @@ function createMockRetry(opts: { id?: string; attempts?: number } = {}): any {
     attempts: opts.attempts ?? 0,
     nextAttemptAt: new Date(Date.now() - 1000), // overdue
     lastError: "Previous error",
-    status: "pending",
+    status: opts.status || "pending",
+    ...(opts.claimedAt ? { claimedAt: opts.claimedAt } : {}),
   };
 }

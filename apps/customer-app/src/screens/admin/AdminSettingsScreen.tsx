@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect } from 'react';
 import {
-  View, Text, TouchableOpacity, ScrollView, TextInput, Switch, StyleSheet,
+  View, Text, TouchableOpacity, ScrollView, Switch, StyleSheet,
   ActivityIndicator, Alert,
 } from 'react-native';
 import { Colors } from '../../constants/colors';
@@ -9,10 +9,8 @@ import { ErrorState } from '../../components/common/ErrorState';
 import AdminHeader from '../../components/admin/AdminHeader';
 import {
   useGetAdminSettingsQuery,
-  useUpdateAdminSettingsMutation,
   useToggleKillswitchMutation,
   useForceRouteRecomputeMutation,
-  AdminSettings,
 } from '../../api/settingsApi';
 import { showToast } from '../../store/slices/uiSlice';
 import { useDispatch } from 'react-redux';
@@ -21,30 +19,10 @@ import { AppDispatch } from '../../store';
 export default function AdminSettingsScreen({ navigation }: any) {
   const dispatch = useDispatch<AppDispatch>();
   const { data, isLoading, error, refetch } = useGetAdminSettingsQuery();
-  const [updateSettings, { isLoading: isSaving }] = useUpdateAdminSettingsMutation();
   const [toggleKillswitch] = useToggleKillswitchMutation();
   const [forceRecompute, { isLoading: isRecomputing }] = useForceRouteRecomputeMutation();
 
-  const [form, setForm] = useState({ storeName: '', storeEmail: '', supportPhone: '' });
-
   useEffect(() => { logEvent('screen_view', { screen: 'AdminSettings' }); }, []);
-
-  useEffect(() => {
-    if (data) {
-      setForm({ storeName: data.storeName || '', storeEmail: data.storeEmail || '', supportPhone: data.supportPhone || '' });
-    }
-  }, [data]);
-
-  const handleSave = async () => {
-    if (!form.storeName.trim()) { dispatch(showToast('Store name is required')); return; }
-    try {
-      await updateSettings(form).unwrap();
-      dispatch(showToast('Settings saved'));
-      logEvent('admin_settings_saved');
-    } catch {
-      dispatch(showToast('Failed to save settings'));
-    }
-  };
 
   const handleKillswitch = (value: boolean) => {
     Alert.alert(
@@ -100,28 +78,21 @@ export default function AdminSettingsScreen({ navigation }: any) {
         {/* General Settings */}
         <View style={s.section}>
           <Text style={s.sectionTitle}>⚙️ General</Text>
+          <Text style={s.readOnlyNotice}>
+            Store profile settings are read-only. The server does not have persistent settings storage, so changes cannot be saved.
+          </Text>
           <View style={s.card}>
             {[
-              { key: 'storeName', label: 'Store Name', placeholder: 'Vyapara Setu' },
-              { key: 'storeEmail', label: 'Store Email', placeholder: 'admin@store.com', keyboard: 'email-address' as const },
-              { key: 'supportPhone', label: 'Support Phone', placeholder: '+91 9391795162', keyboard: 'phone-pad' as const },
+              { key: 'storeName', label: 'Store Name', value: data?.storeName || '—' },
+              { key: 'storeEmail', label: 'Store Email', value: data?.storeEmail || '—' },
+              { key: 'supportPhone', label: 'Support Phone', value: data?.supportPhone || '—' },
             ].map((field, i) => (
               <View key={field.key} style={[s.fieldRow, i > 0 && s.fieldDivider]}>
                 <Text style={s.fieldLabel}>{field.label}</Text>
-                <TextInput
-                  style={s.fieldInput}
-                  value={(form as any)[field.key]}
-                  onChangeText={(v) => setForm(prev => ({ ...prev, [field.key]: v }))}
-                  placeholder={field.placeholder}
-                  placeholderTextColor={Colors.textMuted}
-                  keyboardType={field.keyboard || 'default'}
-                />
+                <Text style={s.fieldValue}>{field.value}</Text>
               </View>
             ))}
           </View>
-          <TouchableOpacity style={[s.saveBtn, isSaving && s.saveBtnDisabled]} onPress={handleSave} disabled={isSaving}>
-            <Text style={s.saveBtnText}>{isSaving ? 'Saving…' : '💾 Save Changes'}</Text>
-          </TouchableOpacity>
         </View>
 
         {/* Delivery Info (Read-only) */}
@@ -209,10 +180,8 @@ const s = StyleSheet.create({
   fieldRow: { padding: 14 },
   fieldDivider: { borderTopWidth: 1, borderTopColor: Colors.surface },
   fieldLabel: { fontSize: 12, fontWeight: '600', color: Colors.textSecondary, marginBottom: 6 },
-  fieldInput: { fontSize: 15, color: Colors.textPrimary, backgroundColor: Colors.background, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderColor: Colors.border },
-  saveBtn: { backgroundColor: Colors.secondary, borderRadius: 10, paddingVertical: 14, alignItems: 'center', marginTop: 10 },
-  saveBtnDisabled: { opacity: 0.6 },
-  saveBtnText: { color: Colors.white, fontSize: 15, fontWeight: '700' },
+  fieldValue: { fontSize: 15, color: Colors.textPrimary, paddingHorizontal: 12, paddingVertical: 10 },
+  readOnlyNotice: { color: Colors.textSecondary, fontSize: 12, lineHeight: 18, marginBottom: 10 },
   infoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 14 },
   infoLabel: { fontSize: 14, color: Colors.textSecondary },
   infoValue: { fontSize: 14, fontWeight: '600', color: Colors.textPrimary },

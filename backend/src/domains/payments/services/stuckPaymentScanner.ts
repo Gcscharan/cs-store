@@ -122,8 +122,9 @@ export async function runStuckPaymentScanOnce(args?: { now?: Date }): Promise<Sc
           try {
             await session.withTransaction(async () => {
               // Transition intent to EXPIRED
+              paymentIntentStateMachine.assertAllowedTransition(intent.status as PaymentIntentStatus, 'EXPIRED');
               await PaymentIntent.updateOne(
-                { _id: intent._id },
+                { _id: intent._id, status: intent.status },
                 { $set: { status: 'EXPIRED', paymentState: 'FAILED' } },
                 { session }
               );

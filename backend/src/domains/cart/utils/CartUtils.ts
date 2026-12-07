@@ -6,7 +6,14 @@ export const formatCartItem = (item: any): CartItem => {
   // Check if productId is populated (has product properties)
   if (productId && typeof productId === 'object' && 'name' in productId) {
     const populatedProduct = productId as any;
-    const isOutOfStock = typeof populatedProduct.stock === 'number' && populatedProduct.stock <= 0;
+    const rawStock = Number(populatedProduct.stock ?? 0);
+    const rawReservedStock = Number(populatedProduct.reservedStock ?? 0);
+    const stock = Number.isFinite(rawStock) && rawStock >= 0 ? rawStock : 0;
+    const reservedStock = Number.isFinite(rawReservedStock) && rawReservedStock >= 0
+      ? rawReservedStock
+      : 0;
+    const availableStock = Math.max(0, stock - reservedStock);
+    const isOutOfStock = availableStock <= 0;
     return {
       productId: populatedProduct._id.toString(),
       name: populatedProduct.name,
@@ -21,6 +28,11 @@ export const formatCartItem = (item: any): CartItem => {
           || (populatedProduct.images?.[0] as any)?.variants?.original
           || "",
       quantity: item.quantity,
+      stock,
+      reservedStock,
+      availableStock,
+      isOutOfStock,
+      hasInsufficientStock: item.quantity > availableStock,
     };
   } else {
     // Fallback for non-populated productId
@@ -30,6 +42,11 @@ export const formatCartItem = (item: any): CartItem => {
       price: 0,
       image: "",
       quantity: item.quantity,
+      stock: 0,
+      reservedStock: 0,
+      availableStock: 0,
+      isOutOfStock: true,
+      hasInsufficientStock: item.quantity > 0,
     };
   }
 };

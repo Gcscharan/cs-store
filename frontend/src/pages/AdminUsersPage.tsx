@@ -12,7 +12,6 @@ import {
   Calendar,
   Shield,
   UserCheck,
-  UserX,
   AlertTriangle,
 } from "lucide-react";
 
@@ -28,22 +27,47 @@ interface User {
   addresses?: any[];
 }
 
+interface UserPagination {
+  page: number;
+  limit: number;
+  total: number;
+  pages: number;
+}
+
 const AdminUsersPage: React.FC = () => {
   const navigate = useNavigate();
   const { tokens, isAuthenticated, user, loading } = useSelector(
     (state: RootState) => state.auth
   );
   const [users, setUsers] = useState<User[]>([]);
+  const [pagination, setPagination] = useState<UserPagination>({
+    page: 1,
+    limit: 50,
+    total: 0,
+    pages: 0,
+  });
+  const [authFailure, setAuthFailure] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedRole, setSelectedRole] = useState("");
+  const [serverSearch, setServerSearch] = useState("");
+  const [selectedRole, setSelectedRole] = useState("customer");
+  const [selectedStatus, setSelectedStatus] = useState("");
   const [notification, setNotification] = useState<{
     type: "success" | "error";
     message: string;
   } | null>(null);
 
   // Check authentication
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const next = searchQuery.trim().slice(0, 100);
+      setServerSearch(next);
+      setPagination((current) => current.page === 1 ? current : { ...current, page: 1 });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
   useEffect(() => {
     if (loading) {
       return;
@@ -56,7 +80,7 @@ const AdminUsersPage: React.FC = () => {
     }
 
     fetchUsers();
-  }, [loading, isAuthenticated, user, navigate]);
+  }, [loading, isAuthenticated, user, navigate, pagination.page, selectedRole, selectedStatus, serverSearch]);
 
   const fetchUsers = async () => {
     try {
@@ -67,7 +91,11 @@ const AdminUsersPage: React.FC = () => {
         throw new Error("No authentication token available");
       }
 
-      const response = await fetch(toApiUrl("/admin/users"), {
+      const query = new URLSearchParams({ page: String(pagination.page), limit: String(pagination.limit) });
+      if (selectedRole) query.set("role", selectedRole);
+      if (selectedStatus) query.set("status", selectedStatus);
+      if (serverSearch) query.set("search", serverSearch);
+      const response = await fetch(toApiUrl(`/admin/users?${query.toString()}`), {
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${tokens.accessToken}`,
@@ -75,13 +103,16 @@ const AdminUsersPage: React.FC = () => {
       });
 
       if (!response.ok) {
-        const errorData = await response.json();
-        console.error("API error response:", errorData);
+        const errorData = await response.json().catch(() => ({}));
 
         // Handle token expiration
-        if (response.status === 401 || response.status === 403) {
+        if (response.status === 401) {
           navigate("/login", { replace: true });
           return;
+        }
+        if (response.status === 403) {
+          setAuthFailure(true);
+          throw new Error("You do not have permission to view user management.");
         }
 
         throw new Error(
@@ -91,9 +122,11 @@ const AdminUsersPage: React.FC = () => {
 
       const data = await response.json();
       setUsers(data.users || []);
+      setPagination(data.pagination || { page: pagination.page, limit: pagination.limit, total: 0, pages: 0 });
+      setAuthFailure(false);
     } catch (err) {
       console.error("Error fetching users:", err);
-      setError("Failed to load users. Please try again later.");
+      setError(err instanceof Error ? err.message : "Failed to load users. Please try again later.");
     } finally {
       setIsLoading(false);
     }
@@ -105,25 +138,16 @@ const AdminUsersPage: React.FC = () => {
       return false;
     }
 
-    const matchesSearch =
-      user.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      user.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (user.phone && user.phone.includes(searchQuery));
-    const matchesRole = !selectedRole || user.role === selectedRole;
-    return matchesSearch && matchesRole;
+    return true;
   });
 
   // Filter out delivery boys from roles and statistics
   const nonDeliveryUsers = users.filter((u) => u.role !== "delivery");
-  const roles = [
-    ...new Set(nonDeliveryUsers.map((u) => u.role).filter(Boolean)),
-  ];
-  const totalUsers = nonDeliveryUsers.length;
+  const roles = ["admin"];
   const customerCount = nonDeliveryUsers.filter(
     (u) => u.role === "customer"
   ).length;
   const adminCount = nonDeliveryUsers.filter((u) => u.role === "admin").length;
-  const deliveryCount = 0; // Delivery boys are now managed separately
 
   const getRoleIcon = (role: string) => {
     switch (role) {
@@ -232,8 +256,9 @@ const AdminUsersPage: React.FC = () => {
               <input
                 type="text"
                 value={searchQuery}
+                maxLength={100}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search users..."
+                placeholder="Search name, email, or phone..."
                 className="pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent w-full sm:w-64"
               />
             </div>
@@ -241,29 +266,46 @@ const AdminUsersPage: React.FC = () => {
             {/* Role Filter */}
             <select
               value={selectedRole}
-              onChange={(e) => setSelectedRole(e.target.value)}
+              onChange={(e) => {
+                setSelectedRole(e.target.value);
+                setPagination((current) => ({ ...current, page: 1 }));
+              }}
               className="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
             >
-              <option value="">All Roles</option>
+              <option value="customer">Customers</option>
               {roles.map((role) => (
                 <option key={role} value={role}>
                   {role.charAt(0).toUpperCase() + role.slice(1)}
                 </option>
               ))}
             </select>
+            <select
+              value={selectedStatus}
+              onChange={(e) => {
+                setSelectedStatus(e.target.value);
+                setPagination((current) => ({ ...current, page: 1 }));
+              }}
+              aria-label="Filter users by status"
+              className="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+            >
+              <option value="">All statuses</option>
+              <option value="active">Active</option>
+              <option value="pending">Pending</option>
+              <option value="suspended">Suspended</option>
+            </select>
           </div>
         </div>
 
         {/* Stats Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
           <div className="bg-white rounded-lg shadow-sm p-6 border border-gray-200">
             <div className="flex items-center">
               <div className="p-2 bg-blue-100 rounded-lg">
                 <Users className="h-6 w-6 text-blue-600" />
               </div>
               <div className="ml-4">
-                <p className="text-sm font-medium text-gray-500">Total Users</p>
-                <p className="text-2xl font-bold text-gray-900">{totalUsers}</p>
+                <p className="text-sm font-medium text-gray-500">Matching accounts</p>
+                <p className="text-2xl font-bold text-gray-900">{pagination.total}</p>
               </div>
             </div>
           </div>
@@ -273,7 +315,7 @@ const AdminUsersPage: React.FC = () => {
                 <UserCheck className="h-6 w-6 text-green-600" />
               </div>
               <div className="ml-4">
-                <p className="text-sm font-medium text-gray-500">Customers</p>
+                <p className="text-sm font-medium text-gray-500">Customers on this page</p>
                 <p className="text-2xl font-bold text-gray-900">
                   {customerCount}
                 </p>
@@ -286,21 +328,8 @@ const AdminUsersPage: React.FC = () => {
                 <Shield className="h-6 w-6 text-red-600" />
               </div>
               <div className="ml-4">
-                <p className="text-sm font-medium text-gray-500">Admins</p>
+                <p className="text-sm font-medium text-gray-500">Admins on this page</p>
                 <p className="text-2xl font-bold text-gray-900">{adminCount}</p>
-              </div>
-            </div>
-          </div>
-          <div className="bg-white rounded-lg shadow-sm p-6 border border-gray-200">
-            <div className="flex items-center">
-              <div className="p-2 bg-yellow-100 rounded-lg">
-                <UserX className="h-6 w-6 text-yellow-600" />
-              </div>
-              <div className="ml-4">
-                <p className="text-sm font-medium text-gray-500">Delivery</p>
-                <p className="text-2xl font-bold text-gray-900">
-                  {deliveryCount}
-                </p>
               </div>
             </div>
           </div>
@@ -321,7 +350,7 @@ const AdminUsersPage: React.FC = () => {
                 >
                   Try Again
                 </button>
-                <button
+                {!authFailure && <button
                   onClick={() => {
                     localStorage.removeItem("auth");
                     navigate("/login", { replace: true });
@@ -329,7 +358,7 @@ const AdminUsersPage: React.FC = () => {
                   className="bg-gray-600 text-white px-4 py-2 rounded-lg hover:bg-gray-700"
                 >
                   Login Again
-                </button>
+                </button>}
               </div>
             </div>
           ) : filteredUsers.length === 0 ? (
@@ -481,6 +510,32 @@ const AdminUsersPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      {!error && pagination.pages > 1 && (
+          <div className="mt-4 flex items-center justify-between text-sm text-gray-600">
+            <span>
+              Showing page {pagination.page} of {pagination.pages} ({pagination.total} matching accounts)
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={pagination.page <= 1 || isLoading}
+                onClick={() => setPagination((current) => ({ ...current, page: current.page - 1 }))}
+                className="rounded border px-3 py-1 disabled:opacity-50"
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                disabled={pagination.page >= pagination.pages || isLoading}
+                onClick={() => setPagination((current) => ({ ...current, page: current.page + 1 }))}
+                className="rounded border px-3 py-1 disabled:opacity-50"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+      )}
     </div>
   );
 };

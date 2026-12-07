@@ -7,6 +7,76 @@ import { Product } from "../../../models/Product";
 
 let started = false;
 
+/**
+ * Expire one bounded batch using the same stock invariant as explicit release.
+ * This is exported so unit/integration tests can exercise the database writes
+ * without starting the process-wide timer.
+ */
+export async function sweepExpiredReservationsOnce(
+  now = new Date(),
+  batchSize = 50
+): Promise<number> {
+  const safeBatchSize = Math.max(1, Math.floor(Number(batchSize) || 50));
+  const expired = await InventoryReservation.find({
+    status: "ACTIVE",
+    expiresAt: { $lte: now },
+  })
+    .sort({ expiresAt: 1 })
+    .limit(safeBatchSize)
+    .lean();
+
+  if (expired.length === 0) return 0;
+
+  const session = await mongoose.startSession();
+  try {
+    const expiredCount = await session.withTransaction(async () => {
+      let changedCount = 0;
+      for (const reservation of expired) {
+        const qty = Number((reservation as any).qty);
+        if (!Number.isFinite(qty) || qty <= 0) {
+          throw new Error("Invalid reservation quantity during expiry");
+        }
+
+        // The reservation can be renewed after the initial read. Check expiry
+        // again in the conditional write so the sweeper cannot expire a live
+        // reservation based on stale query results.
+        const transitioned = await InventoryReservation.updateOne(
+          {
+            _id: (reservation as any)._id,
+            status: "ACTIVE",
+            expiresAt: { $lte: now },
+            qty,
+          },
+          { $set: { status: "EXPIRED", releasedAt: now } },
+          { session }
+        );
+
+        if (Number((transitioned as any).modifiedCount) !== 1) continue;
+
+        // Preserve the reservation invariant. If Product.reservedStock cannot
+        // cover this reservation, abort the transaction rather than clamping
+        // the counter and silently creating sellable stock.
+        const productUpdate = await Product.updateOne(
+          {
+            _id: (reservation as any).productId,
+            $expr: { $gte: [{ $ifNull: ["$reservedStock", 0] }, qty] },
+          },
+          { $inc: { reservedStock: -qty } },
+          { session }
+        );
+        if (Number((productUpdate as any).modifiedCount) !== 1) {
+          throw new Error("Reserved stock is lower than the expiring reservation");
+        }
+        changedCount += 1;
+      }
+      return changedCount;
+    });
+    return Number(expiredCount || 0);
+  } finally {
+    await session.endSession();
+  }
+}
+
 export function initializeInventoryReservationSweeper(params?: {
   pollIntervalMs?: number;
   batchSize?: number;
@@ -21,61 +91,7 @@ export function initializeInventoryReservationSweeper(params?: {
   const batchSize = Number(params?.batchSize || 50);
   const workerId = `${os.hostname()}:${process.pid}:${randomUUID()}`;
 
-  const tick = async () => {
-    const now = new Date();
-
-    const expired = await InventoryReservation.find({
-      status: "ACTIVE",
-      expiresAt: { $lte: now },
-    })
-      .sort({ expiresAt: 1 })
-      .limit(batchSize)
-      .lean();
-
-    if (expired.length === 0) return;
-
-    const session = await mongoose.startSession();
-    try {
-      await session.withTransaction(async () => {
-        for (const r of expired) {
-          const res = await InventoryReservation.updateOne(
-            { _id: (r as any)._id, status: "ACTIVE" },
-            { $set: { status: "EXPIRED", releasedAt: new Date() } },
-            { session }
-          );
-
-          if ((res as any).modifiedCount !== 1) {
-            continue;
-          }
-
-          const qty = Math.max(0, Number((r as any).qty) || 0);
-          await Product.updateOne(
-            { _id: (r as any).productId },
-            [
-              {
-                $set: {
-                  reservedStock: {
-                    $max: [
-                      0,
-                      {
-                        $subtract: [
-                          { $ifNull: ["$reservedStock", 0] },
-                          qty,
-                        ],
-                      },
-                    ],
-                  },
-                },
-              },
-            ] as any,
-            { session }
-          );
-        }
-      });
-    } finally {
-      session.endSession();
-    }
-  };
+  const tick = () => sweepExpiredReservationsOnce(new Date(), batchSize);
 
   const safeTick = async () => {
     try {

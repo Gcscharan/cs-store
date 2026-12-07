@@ -95,9 +95,9 @@ export class PostgresMediaRepository implements MediaRepository {
 
       const existing = await client.query(
         `SELECT * FROM media_objects
-         WHERE owner_type = $1 AND owner_id = $2 AND deleted_at IS NULL
+         WHERE owner_type = $1 AND owner_id = $2
            AND ((idempotency_key IS NOT NULL AND idempotency_key = $3)
-             OR (purpose = $4 AND checksum_sha256 = $5))
+             OR (deleted_at IS NULL AND purpose = $4 AND checksum_sha256 = $5))
          ORDER BY CASE WHEN idempotency_key = $3 THEN 0 ELSE 1 END
          LIMIT 1 FOR UPDATE`,
         [input.ownerType, input.ownerId, input.idempotencyKey || null, input.purpose, input.checksumSha256],
@@ -105,7 +105,12 @@ export class PostgresMediaRepository implements MediaRepository {
       await client.query("COMMIT");
       if (!existing.rows[0]) throw new Error("Media uniqueness conflict without a matching row");
       const row = existing.rows[0];
-      const idempotencyConflict = Boolean(input.idempotencyKey && row.idempotency_key === input.idempotencyKey && row.checksum_sha256 !== input.checksumSha256);
+      // Idempotency keys are unique for the owner's lifetime, including after
+      // soft deletion. Never turn a retry into resurrection of deleted media.
+      const idempotencyConflict = Boolean(
+        input.idempotencyKey && row.idempotency_key === input.idempotencyKey &&
+        (row.deleted_at !== null || row.checksum_sha256 !== input.checksumSha256),
+      );
       return { media: metadata(row), duplicate: !idempotencyConflict, idempotencyConflict };
     } catch (error) {
       await client.query("ROLLBACK");

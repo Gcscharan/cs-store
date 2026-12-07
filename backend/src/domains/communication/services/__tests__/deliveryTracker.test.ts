@@ -13,7 +13,7 @@ import { logger } from "../../../../utils/logger";
 jest.mock("../../../../models/Notification", () => ({
   __esModule: true,
   default: {
-    findByIdAndUpdate: jest.fn(),
+    findOneAndUpdate: jest.fn(),
     bulkWrite: jest.fn(),
     aggregate: jest.fn(),
     findOne: jest.fn(),
@@ -31,7 +31,7 @@ jest.mock("../../../../utils/logger", () => ({
 }));
 
 describe("DeliveryTracker Service", () => {
-  const mockFindByIdAndUpdate = Notification.findByIdAndUpdate as jest.Mock;
+  const mockFindOneAndUpdate = Notification.findOneAndUpdate as jest.Mock;
   const mockBulkWrite = Notification.bulkWrite as jest.Mock;
   const mockAggregate = Notification.aggregate as jest.Mock;
 
@@ -43,60 +43,60 @@ describe("DeliveryTracker Service", () => {
     const validNotificationId = new mongoose.Types.ObjectId().toString();
 
     it("should update lifecycle status for push channel with 'sent' status", async () => {
-      mockFindByIdAndUpdate.mockResolvedValue({ _id: validNotificationId });
+      mockFindOneAndUpdate.mockResolvedValue({ _id: validNotificationId });
 
       await updateLifecycleStatus(validNotificationId, "push", "sent");
 
-      expect(mockFindByIdAndUpdate).toHaveBeenCalledTimes(1);
-      const [id, updateObj] = mockFindByIdAndUpdate.mock.calls[0];
-      expect(id).toBe(validNotificationId);
+      expect(mockFindOneAndUpdate).toHaveBeenCalledTimes(1);
+      const [filter, updateObj] = mockFindOneAndUpdate.mock.calls[0];
+      expect(filter._id).toBe(validNotificationId);
       expect(updateObj.$set["lifecycle.push.status"]).toBe("sent");
       expect(updateObj.$set["lifecycle.push.updatedAt"]).toBeInstanceOf(Date);
       expect(updateObj.$set["lifecycle.push.error"]).toBeUndefined();
     });
 
     it("should update lifecycle status for socket channel with 'sent' status", async () => {
-      mockFindByIdAndUpdate.mockResolvedValue({ _id: validNotificationId });
+      mockFindOneAndUpdate.mockResolvedValue({ _id: validNotificationId });
 
       await updateLifecycleStatus(validNotificationId, "socket", "sent");
 
-      const [, updateObj] = mockFindByIdAndUpdate.mock.calls[0];
+      const [, updateObj] = mockFindOneAndUpdate.mock.calls[0];
       expect(updateObj.$set["lifecycle.socket.status"]).toBe("sent");
       expect(updateObj.$set["lifecycle.socket.updatedAt"]).toBeInstanceOf(Date);
     });
 
     it("should update lifecycle status for inApp channel with 'delivered' status", async () => {
-      mockFindByIdAndUpdate.mockResolvedValue({ _id: validNotificationId });
+      mockFindOneAndUpdate.mockResolvedValue({ _id: validNotificationId });
 
       await updateLifecycleStatus(validNotificationId, "inApp", "delivered");
 
-      const [, updateObj] = mockFindByIdAndUpdate.mock.calls[0];
+      const [, updateObj] = mockFindOneAndUpdate.mock.calls[0];
       expect(updateObj.$set["lifecycle.inApp.status"]).toBe("delivered");
     });
 
     it("should include error field when status is 'failed'", async () => {
-      mockFindByIdAndUpdate.mockResolvedValue({ _id: validNotificationId });
+      mockFindOneAndUpdate.mockResolvedValue({ _id: validNotificationId });
 
       await updateLifecycleStatus(validNotificationId, "push", "failed", "Token expired");
 
-      const [, updateObj] = mockFindByIdAndUpdate.mock.calls[0];
+      const [, updateObj] = mockFindOneAndUpdate.mock.calls[0];
       expect(updateObj.$set["lifecycle.push.status"]).toBe("failed");
       expect(updateObj.$set["lifecycle.push.error"]).toBe("Token expired");
     });
 
     it("should clear error field when status is not 'failed'", async () => {
-      mockFindByIdAndUpdate.mockResolvedValue({ _id: validNotificationId });
+      mockFindOneAndUpdate.mockResolvedValue({ _id: validNotificationId });
 
       await updateLifecycleStatus(validNotificationId, "push", "delivered");
 
-      const [, updateObj] = mockFindByIdAndUpdate.mock.calls[0];
+      const [, updateObj] = mockFindOneAndUpdate.mock.calls[0];
       expect(updateObj.$set["lifecycle.push.error"]).toBeUndefined();
     });
 
     it("should skip and warn when notificationId is invalid", async () => {
       await updateLifecycleStatus("invalid-id", "push", "sent");
 
-      expect(mockFindByIdAndUpdate).not.toHaveBeenCalled();
+      expect(mockFindOneAndUpdate).not.toHaveBeenCalled();
       expect(logger.warn).toHaveBeenCalledWith(
         "[DeliveryTracker] Invalid notificationId, skipping update",
         expect.objectContaining({
@@ -107,13 +107,13 @@ describe("DeliveryTracker Service", () => {
       );
     });
 
-    it("should warn when notification not found", async () => {
-      mockFindByIdAndUpdate.mockResolvedValue(null);
+    it("should log a skipped update when notification is not found", async () => {
+      mockFindOneAndUpdate.mockResolvedValue(null);
 
       await updateLifecycleStatus(validNotificationId, "push", "sent");
 
-      expect(logger.warn).toHaveBeenCalledWith(
-        "[DeliveryTracker] Notification not found for lifecycle update",
+      expect(logger.info).toHaveBeenCalledWith(
+        "[DeliveryTracker] Lifecycle update skipped (not found or illegal transition)",
         expect.objectContaining({
           notificationId: validNotificationId,
           channel: "push",
@@ -123,7 +123,7 @@ describe("DeliveryTracker Service", () => {
     });
 
     it("should NOT throw when database update fails", async () => {
-      mockFindByIdAndUpdate.mockRejectedValue(new Error("DB connection lost"));
+      mockFindOneAndUpdate.mockRejectedValue(new Error("DB connection lost"));
 
       await expect(
         updateLifecycleStatus(validNotificationId, "push", "sent")
@@ -139,7 +139,7 @@ describe("DeliveryTracker Service", () => {
     });
 
     it("should log info on successful update", async () => {
-      mockFindByIdAndUpdate.mockResolvedValue({ _id: validNotificationId });
+      mockFindOneAndUpdate.mockResolvedValue({ _id: validNotificationId });
 
       await updateLifecycleStatus(validNotificationId, "push", "delivered");
 
@@ -154,20 +154,20 @@ describe("DeliveryTracker Service", () => {
     });
 
     it("should handle 'opened' status for inApp channel", async () => {
-      mockFindByIdAndUpdate.mockResolvedValue({ _id: validNotificationId });
+      mockFindOneAndUpdate.mockResolvedValue({ _id: validNotificationId });
 
       await updateLifecycleStatus(validNotificationId, "inApp", "opened");
 
-      const [, updateObj] = mockFindByIdAndUpdate.mock.calls[0];
+      const [, updateObj] = mockFindOneAndUpdate.mock.calls[0];
       expect(updateObj.$set["lifecycle.inApp.status"]).toBe("opened");
     });
 
     it("should handle 'clicked' status for push channel", async () => {
-      mockFindByIdAndUpdate.mockResolvedValue({ _id: validNotificationId });
+      mockFindOneAndUpdate.mockResolvedValue({ _id: validNotificationId });
 
       await updateLifecycleStatus(validNotificationId, "push", "clicked");
 
-      const [, updateObj] = mockFindByIdAndUpdate.mock.calls[0];
+      const [, updateObj] = mockFindOneAndUpdate.mock.calls[0];
       expect(updateObj.$set["lifecycle.push.status"]).toBe("clicked");
     });
   });
@@ -215,6 +215,45 @@ describe("DeliveryTracker Service", () => {
 
       const [bulkOps] = mockBulkWrite.mock.calls[0];
       expect(bulkOps[0].updateOne.update.$set["lifecycle.push.error"]).toBe("Rate limit exceeded");
+    });
+
+    it("guards batched delivery updates so late statuses cannot regress opened notifications", async () => {
+      mockBulkWrite.mockResolvedValue({ modifiedCount: 1 });
+      const notificationId = new mongoose.Types.ObjectId().toString();
+
+      await batchUpdateLifecycleStatus([{
+        notificationId,
+        channel: "push",
+        status: "failed",
+        error: "late receipt failure",
+      }]);
+
+      const [bulkOps] = mockBulkWrite.mock.calls[0];
+      const filter = bulkOps[0].updateOne.filter;
+      expect(filter._id.toString()).toBe(notificationId);
+      expect(filter.$or).toEqual(expect.arrayContaining([
+        { "lifecycle.push.status": { $exists: false } },
+        { "lifecycle.push.status": null },
+        { "lifecycle.push.status": { $in: ["sent"] } },
+      ]));
+    });
+
+    it("allows batched delivered receipt only from sent or an unset lifecycle", async () => {
+      mockBulkWrite.mockResolvedValue({ modifiedCount: 1 });
+      const notificationId = new mongoose.Types.ObjectId().toString();
+
+      await batchUpdateLifecycleStatus([{
+        notificationId,
+        channel: "push",
+        status: "delivered",
+      }]);
+
+      const [bulkOps] = mockBulkWrite.mock.calls[0];
+      expect(bulkOps[0].updateOne.filter.$or).toEqual(expect.arrayContaining([
+        { "lifecycle.push.status": { $exists: false } },
+        { "lifecycle.push.status": null },
+        { "lifecycle.push.status": { $in: ["sent"] } },
+      ]));
     });
 
     it("should skip invalid notificationIds", async () => {

@@ -180,6 +180,16 @@ class MetricsCollector {
     const oldSnapshot = history[Math.max(0, history.length - 10)];
     const timeDiff = (now - oldSnapshot.timestamp) / 1000; // seconds
 
+    // Multiple metrics scrapes can land in the same millisecond. A zero
+    // interval has no meaningful rate and would otherwise emit NaN/Infinity.
+    if (!Number.isFinite(timeDiff) || timeDiff <= 0) {
+      return {
+        completedRate: 0,
+        failedRate: 0,
+        processingRate: 0,
+      };
+    }
+
     const completedDiff = snapshot.completed - oldSnapshot.completed;
     const failedDiff = snapshot.failed - oldSnapshot.failed;
     const processingDiff = completedDiff + failedDiff;

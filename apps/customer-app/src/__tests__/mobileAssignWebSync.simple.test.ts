@@ -30,6 +30,7 @@ const mockAssignedOrder = {
   orderStatus: 'IN_TRANSIT',
   allowedActions: ['START_DELIVERY'],
   deliveryPartner: {
+    _id: 'partner1',
     name: 'Delivery Partner 1',
     phone: '9999999999',
     vehicleType: 'Bike',

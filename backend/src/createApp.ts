@@ -271,6 +271,7 @@ export function createApp(config: AppConfig = {}): Application {
   apiRouter.use("/products/:productId/reviews", require("./routes/reviews").default);
   apiRouter.use("/products", productRoutes);
   apiRouter.use("/cart", cartRoutes);
+  apiRouter.use("/wishlist", require("./domains/wishlist/routes/wishlistRoutes").default);
   apiRouter.use("/orders", orderRoutes);
   apiRouter.use("/orders", orderTrackingRoutes);
   apiRouter.use("/orders", invoiceRoutes);

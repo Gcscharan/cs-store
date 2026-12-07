@@ -220,9 +220,23 @@ export async function createRefundRequestInternal(args: {
     } catch (e: any) {
       if (e && (e.code === 11000 || String(e.message || "").includes("E11000"))) {
         const existing2 = await RefundRequest.findOne({ idempotencyKey })
-          .select("_id status")
+          .select("_id orderId paymentIntentId amount currency status")
           .lean();
         if (existing2) {
+          // A concurrent request can win the unique-key race after our initial
+          // lookup. Apply the same payload check as the non-racing idempotency
+          // path; otherwise a reused key could silently alias a different
+          // order, intent, or amount.
+          const same =
+            String(existing2.orderId) === String(orderObjectId) &&
+            String(existing2.paymentIntentId) === String(intentObjectId) &&
+            Number(existing2.amount) === amount &&
+            String(existing2.currency || "").toUpperCase() === currency;
+
+          if (!same) {
+            throw Object.assign(new Error("IDEMPOTENCY_KEY_REUSED"), { statusCode: 409 });
+          }
+
           return {
             created: false,
             refundRequestId: String(existing2._id),
@@ -351,6 +365,7 @@ export async function markRefundCompleted(args: {
         dedupeKey,
         occurredAt: args.occurredAt,
         raw: args.raw,
+        session,
       });
 
       (rr as any).status = "COMPLETED";

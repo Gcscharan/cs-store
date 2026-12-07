@@ -22,12 +22,8 @@ import {
   DELIVERY_RADIUS,
   DELIVERY_SHADOW,
 } from '../../../constants/deliveryTheme';
-import { DELIVERY_CONFIG } from '../../../constants/deliveryConfig';
 import { RouteProgressHeader } from '../RouteProgressHeader';
 import { useDistanceEta } from '../../../hooks/delivery/useDistanceEta';
-import { AttemptState } from '../../../hooks/delivery/useAttemptTracker';
-import { AttemptBadge } from '../AttemptBadge/AttemptBadge';
-import { RetryLockExplanation } from '../RetryLockExplanation';
 import { useNetworkStatus } from '../../../hooks/delivery/useNetworkStatus';
 
 // ─── Canonical Failure Reasons ────────────────────────────────────────────────
@@ -77,10 +73,6 @@ interface ActiveOrderCardProps {
   isOrderCurrent?: (orderId: string) => boolean;
   sortedOrderIds?: string[];
   driverLocation?: { lat: number; lng: number } | null;
-  // Attempt tracker props
-  getAttemptState?: (orderId: string) => AttemptState | null;
-  isOrderRetryLocked?: (orderId: string) => boolean;
-  getOrderRemainingSeconds?: (orderId: string) => number;
 }
 
 interface SingleOrderCardProps extends Omit<ActiveOrderCardProps, 'activeOrders'> {
@@ -235,9 +227,6 @@ const SingleOrderCard: React.FC<SingleOrderCardProps> = ({
   stopIndex,
   totalStops,
   driverLocation,
-  getAttemptState,
-  isOrderRetryLocked,
-  getOrderRemainingSeconds,
   isOffline = false,
 }) => {
   const status = (order.orderStatus ?? '').toLowerCase();
@@ -271,27 +260,6 @@ const SingleOrderCard: React.FC<SingleOrderCardProps> = ({
   const [codConfirmVisible, setCodConfirmVisible] = useState(false);
   const [pendingCodMode, setPendingCodMode] = useState<'CASH' | 'UPI' | null>(null);
   const [codStatus, setCodStatus] = useState<'idle' | 'collected' | 'queued'>('idle');
-
-  // ── Attempt state + countdown timer (Task 8.1) ────────────────────────────
-  const attemptState = getAttemptState?.(order._id) ?? null;
-  const isRetryLocked = isOrderRetryLocked?.(order._id) ?? false;
-  const attemptCount = attemptState?.attemptCount ?? 0;
-
-  const [currentTime, setCurrentTime] = useState(Date.now());
-
-  useEffect(() => {
-    if (!isRetryLocked) return;
-
-    const interval = setInterval(() => {
-      setCurrentTime(Date.now());
-    }, DELIVERY_CONFIG.COUNTDOWN_UPDATE_INTERVAL);
-
-    return () => clearInterval(interval);
-  }, [isRetryLocked]);
-
-  const remainingSeconds = isRetryLocked && attemptState
-    ? Math.max(0, Math.ceil((attemptState.retryAvailableAt - currentTime) / 1000))
-    : 0;
 
   const handleOpenFailModal = () => {
     setSelectedReason('');
@@ -772,25 +740,13 @@ const SingleOrderCard: React.FC<SingleOrderCardProps> = ({
     </View>
   );
 
-  const showRetryPanel = attemptCount > 0;
-
   return (
     <View>
-      {showRetryPanel && (
-        <RetryLockExplanation
-          orderId={order._id}
-          attemptCount={attemptCount}
-          remainingSeconds={remainingSeconds}
-          isLocked={isRetryLocked}
-          onRetry={handleOpenFailModal}
-        />
-      )}
-      <View pointerEvents={(isLocked || isRetryLocked) ? 'none' : 'auto'}>
+      <View pointerEvents={isLocked ? 'none' : 'auto'}>
       <View style={[
         styles.card,
         isCurrent && styles.cardCurrent,
         isLocked && styles.cardLocked,
-        isRetryLocked && styles.cardRetryLocked,
       ]}>
         {/* CURRENT indicator strip */}
         {isCurrent && !isLocked && (
@@ -839,14 +795,6 @@ const SingleOrderCard: React.FC<SingleOrderCardProps> = ({
                 {stopIndex != null ? `STOP ${stopIndex}` : 'LOCKED'}
               </Text>
             </View>
-          )}
-          {attemptCount > 0 && (
-            <AttemptBadge
-              attemptCount={attemptCount}
-              maxAttempts={DELIVERY_CONFIG.MAX_DELIVERY_ATTEMPTS}
-              isRetryLocked={isRetryLocked}
-              remainingSeconds={remainingSeconds}
-            />
           )}
         </View>
         <View style={[styles.statusBadge, { backgroundColor: statusConfig.bgColor }]}>
@@ -907,14 +855,6 @@ const SingleOrderCard: React.FC<SingleOrderCardProps> = ({
               maxLength={200}
               multiline
             />
-            {attemptCount === DELIVERY_CONFIG.MAX_DELIVERY_ATTEMPTS - 1 && (
-              <View style={styles.finalAttemptWarning}>
-                <Ionicons name="warning" size={16} color={DELIVERY_COLORS.danger} />
-                <Text style={styles.finalAttemptWarningText}>
-                  This is your final attempt. Confirming will escalate this order for reassignment.
-                </Text>
-              </View>
-            )}
             <View style={styles.modalButtons}>
               <TouchableOpacity
                 style={styles.modalCancelBtn}
@@ -1119,11 +1059,6 @@ const styles = StyleSheet.create({
   },
   cardLocked: {
     opacity: 0.55,
-  },
-  cardRetryLocked: {
-    opacity: 0.6,
-    borderWidth: 1,
-    borderColor: DELIVERY_COLORS.warning,
   },
   // ── CURRENT strip ──────────────────────────────────────────────────────────
   currentStrip: {
@@ -1811,23 +1746,6 @@ const styles = StyleSheet.create({
     fontSize: DELIVERY_TYPOGRAPHY.sm,
     color: DELIVERY_COLORS.white,
     fontWeight: '700',
-  },
-  finalAttemptWarning: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: DELIVERY_SPACING.xs,
-    backgroundColor: DELIVERY_COLORS.dangerBg,
-    borderRadius: DELIVERY_RADIUS.sm,
-    borderWidth: 1,
-    borderColor: DELIVERY_COLORS.danger,
-    padding: DELIVERY_SPACING.sm,
-    marginBottom: DELIVERY_SPACING.sm,
-  },
-  finalAttemptWarningText: {
-    flex: 1,
-    fontSize: DELIVERY_TYPOGRAPHY.sm,
-    color: DELIVERY_COLORS.danger,
-    fontWeight: '600',
   },
 });
 

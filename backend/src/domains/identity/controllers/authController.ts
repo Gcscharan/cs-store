@@ -1,5 +1,6 @@
 import { resolveVerifiedGoogleAccount } from "../../../postgres/oauthAccountService";
 import { IdentityRepository } from "../../../postgres/identityRepository";
+import { deleteAccountAcrossStores } from "../services/accountDeletionService";
 import { logger } from '../../../utils/logger';
 import { Request, Response } from "express";
 import * as jwt from "jsonwebtoken";
@@ -25,6 +26,81 @@ const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET as string;
 const ACCESS_TOKEN_EXPIRY = process.env.ACCESS_TOKEN_EXPIRY || "24h";
 const REFRESH_TOKEN_EXPIRY = process.env.REFRESH_TOKEN_EXPIRY || "7d";
 
+/** Log only non-sensitive error metadata; exception messages can contain identity or request data. */
+const logAuthError = (event: string, error: unknown): void => {
+  const candidate = error as { name?: unknown; code?: unknown } | null;
+  const details: Record<string, string | number> = {};
+  if (typeof candidate?.name === "string") details.errorName = candidate.name;
+  if (typeof candidate?.code === "string" || typeof candidate?.code === "number") {
+    details.errorCode = candidate.code;
+  }
+  logger.error(event, details);
+};
+
+const tokenTtlSeconds = (token: string, fallbackSeconds: number): number => {
+  const decoded = jwt.decode(token) as { exp?: number } | null;
+  if (!decoded || typeof decoded.exp !== "number") return fallbackSeconds;
+  return Math.max(1, Math.ceil(decoded.exp - Date.now() / 1000));
+};
+
+const accountAccessError = (user: any): { status: number; error: string; message: string } | null => {
+  if (user?.isDeleted || user?.deletedAt) {
+    return { status: 403, error: "ACCOUNT_DELETED", message: "This account has been deactivated. Please contact support." };
+  }
+  if (user?.status === "suspended") {
+    return { status: 403, error: "ACCOUNT_SUSPENDED", message: "This account has been suspended. Please contact support." };
+  }
+  if (user?.status === "pending") {
+    return { status: 403, error: "ACCOUNT_PENDING", message: "This account is pending verification. Please complete registration first." };
+  }
+  return null;
+};
+
+/** Create the canonical PostgreSQL identity first and share its 24-hex ID with Mongo business records. */
+const createRegisteredUser = async (input: Record<string, any>, addresses: any[] = []): Promise<any> => {
+  const identities = new IdentityRepository();
+  const phone = String(input.phone || "").replace(/\D/g, "");
+  const existingByPhone = await identities.findByPhone(phone);
+  if (existingByPhone) throw Object.assign(new Error("Account already exists"), { code: 11000 });
+  if (input.email) {
+    const existingByEmail = await identities.findByEmail(String(input.email));
+    if (existingByEmail) throw Object.assign(new Error("Account already exists"), { code: 11000 });
+  }
+
+  const id = new mongoose.Types.ObjectId();
+  // User.referralCode has a sparse unique index. Explicitly assign every new
+  // identity a stable code so the schema's default null does not collide with
+  // the existing legacy null entry when another account signs up.
+  const referralCode = `VS${id.toHexString().toUpperCase()}`;
+  await identities.create({
+    _id: id.toHexString(),
+    name: input.name,
+    phone,
+    email: input.email || null,
+    avatar: input.avatar || null,
+    role: "customer",
+    status: "active",
+    mobileVerified: true,
+    isProfileComplete: true,
+    referralCode,
+  });
+  try {
+    const googleIdentity = Array.isArray(input.oauthProviders)
+      ? input.oauthProviders.find((provider: any) => provider?.provider === "google" && provider?.providerId)
+      : null;
+    if (googleIdentity) {
+      await identities.linkOAuth(id.toHexString(), "google", String(googleIdentity.providerId));
+    }
+    const user = new User({ ...input, _id: id, phone, addresses, role: "customer", mobileVerified: true, referralCode });
+    await user.save();
+    return user;
+  } catch (error) {
+    // Compensate only the newly-created PG identity; no Mongo profile was committed.
+    await identities.delete(id.toHexString()).catch(() => undefined);
+    throw error;
+  }
+};
+
 export const signup = async (
   req: Request,
   res: Response
@@ -49,6 +125,22 @@ export const signup = async (
           "Invalid phone number format. Please enter a valid 10-digit mobile number starting with 6-9.",
       });
       return;
+    }
+
+    // The customer clients verify a signup OTP before calling /signup. Require
+    // that single-use proof here too, so a direct request cannot create a
+    // customer record while bypassing phone verification.
+    const verifiedSignupOtp = await Otp.findOne({
+      phone: String(phone).replace(/\D/g, ""),
+      type: "signup",
+      isUsed: true,
+      expiresAt: { $gt: new Date() },
+    }).sort({ createdAt: -1 });
+    if (!verifiedSignupOtp) {
+      return res.status(409).json({
+        error: "PHONE_VERIFICATION_REQUIRED",
+        message: "Verify the phone number with a signup OTP before creating the account.",
+      });
     }
 
     // Validate pincode in default address (only if addresses are provided)
@@ -81,21 +173,11 @@ export const signup = async (
 
     // Create user directly (no password - OTP/Google OAuth only)
     // Email is optional - only required for delivery partners/admins
-    logger.info("[DB][Signup][BeforeCreate] Host:", mongoose.connection.host);
-    logger.info("[DB][Signup][BeforeCreate] Database Name:", mongoose.connection.name);
-    logger.info("[DB][Signup][BeforeCreate] User.collection.name:", (User as any).collection?.name);
-    const user = await User.create({
+    const user = await createRegisteredUser({
       name,
       phone,
       email: email || undefined, // Optional email field
-      addresses: addresses || [],
-      role: "customer",
-      mobileVerified: true, // Phone verified via OTP before signup
-    });
-    logger.info("[DB][Signup][AfterCreate] Host:", mongoose.connection.host);
-    logger.info("[DB][Signup][AfterCreate] Database Name:", mongoose.connection.name);
-    logger.info("[DB][Signup][AfterCreate] User.collection.name:", (User as any).collection?.name);
-    logger.info("[DB][Signup][AfterCreate] Created user:", { id: user?._id?.toString?.(), phone: user?.phone });
+    }, addresses || []);
 
     // Generate JWT tokens (same as login flow)
     const accessToken = jwt.sign(
@@ -116,7 +198,7 @@ export const signup = async (
       token: accessToken,
     });
   } catch (error) {
-    logger.error("Signup error:", error);
+    logAuthError("Signup failed", error);
     res.status(500).json({ error: "Registration failed" });
     return;
   }
@@ -162,7 +244,7 @@ export const verifyOnboardingOtp = async (
 
     return res.json({ verified: true });
   } catch (error) {
-    logger.error("verifyOnboardingOtp error:", error);
+    logAuthError("Onboarding OTP verification failed", error);
     return res.status(500).json({ error: "Failed to verify OTP" });
   }
 };
@@ -194,6 +276,53 @@ export const completeOnboarding = async (
     }
 
     const existingUserByPhone = await User.findOne({ phone: nextPhone });
+
+    if (existingUserByPhone) {
+      const accessError = accountAccessError(existingUserByPhone);
+      if (accessError) {
+        return res.status(accessError.status).json({ error: accessError.error, message: accessError.message });
+      }
+    }
+
+    // Existing accounts require possession of the phone as well as the Google
+    // onboarding session. The existing-user OTP is the same login OTP issued by
+    // /send-otp; never turn a phone-number match alone into an active session.
+    const otpRecord = await Otp.findOne({
+      phone: nextPhone,
+      type: existingUserByPhone ? "login" : "signup",
+      isUsed: false,
+      expiresAt: { $gt: new Date() },
+    }).sort({ createdAt: -1 });
+
+    if (!otpRecord) {
+      if (existingUserByPhone) {
+        return res.status(409).json({
+          error: "PHONE_VERIFICATION_REQUIRED",
+          message: "Verify the phone number with a login OTP before signing into this account.",
+        });
+      }
+      return res.status(400).json({ error: "Invalid or expired OTP" });
+    }
+
+    if (otpRecord.attempts >= 3) {
+      return res.status(400).json({
+        error: "OTP_ATTEMPTS_EXCEEDED",
+        message: "Maximum OTP attempts exceeded. Please request a new OTP.",
+      });
+    }
+
+    if (otpRecord.otp !== nextOtp) {
+      otpRecord.attempts += 1;
+      await otpRecord.save();
+      return res.status(400).json({
+        error: "INVALID_OTP",
+        message: `Invalid OTP. ${3 - otpRecord.attempts} attempts remaining.`,
+      });
+    }
+
+    otpRecord.isUsed = true;
+    await otpRecord.save();
+
     if (existingUserByPhone) {
       const accessToken = jwt.sign(
         { userId: existingUserByPhone._id, phone: existingUserByPhone.phone, role: existingUserByPhone.role },
@@ -228,36 +357,8 @@ export const completeOnboarding = async (
       });
     }
 
-    const otpRecord = await Otp.findOne({
-      phone: nextPhone,
-      type: "signup",
-      isUsed: false,
-      expiresAt: { $gt: new Date() },
-    }).sort({ createdAt: -1 });
-
-    if (!otpRecord) {
-      return res.status(400).json({ message: "Invalid or expired OTP" });
-    }
-
-    if (otpRecord.attempts >= 3) {
-      return res.status(400).json({
-        message: "Maximum OTP attempts exceeded. Please request a new OTP.",
-      });
-    }
-
-    if (otpRecord.otp !== nextOtp) {
-      otpRecord.attempts += 1;
-      await otpRecord.save();
-      return res.status(400).json({
-        message: `Invalid OTP. ${3 - otpRecord.attempts} attempts remaining.`,
-      });
-    }
-
-    otpRecord.isUsed = true;
-    await otpRecord.save();
-
-    logger.info("[AUTH] Creating user after OTP verification:", { phone: nextPhone });
-    const newUser = new User({
+    logger.info("[AUTH] Creating user after OTP verification");
+    const newUser = await createRegisteredUser({
       name: nextName,
       phone: nextPhone,
       avatar: googleClaims?.avatar || undefined,
@@ -267,8 +368,6 @@ export const completeOnboarding = async (
       isProfileComplete: true,
       mobileVerified: true,
     });
-
-    await newUser.save();
 
     const accessToken = jwt.sign(
       { userId: newUser._id, phone: newUser.phone, role: newUser.role },
@@ -306,7 +405,7 @@ export const completeOnboarding = async (
       return res.status(409).json({ message: "Account already exists" });
     }
 
-    logger.error("completeOnboarding error:", error);
+    logAuthError("Onboarding completion failed", error);
     return res.status(500).json({ message: "Failed to complete onboarding" });
   }
 };
@@ -331,8 +430,6 @@ export const _loginDeprecated = async (
     const { identifier, email, phone, password } = req.body;
     const loginValue = identifier || email || phone;
 
-    logger.info("[LOGIN] Request body:", req.body);
-    logger.info("[LOGIN] loginValue:", loginValue);
 
     if (!loginValue) {
       res.status(400).json({ message: "Email or phone is required" });
@@ -349,47 +446,23 @@ export const _loginDeprecated = async (
       : undefined;
 
     // DEBUG: Log what we're searching for
-    logger.info("\n" + "=".repeat(60));
-    logger.info("[PASSWORD LOGIN] Login attempt:");
-    logger.info("  identifier:", identifier || "(not provided)");
-    logger.info("  email:", normalizedEmail || "(not provided)");
-    logger.info("  phone:", cleanedPhone || "(not provided)");
+    logger.info("[PASSWORD LOGIN] Login attempt");
 
     // Look up strictly by the normalized identifier
     let user;
     if (normalizedEmail) {
-      logger.info("[PASSWORD LOGIN] Looking up by email:", normalizedEmail);
       user = await User.findOne({ email: normalizedEmail }).select("+passwordHash");
+      if (!user && email) {
+        const escapedEmail = String(email).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        user = await User.findOne({
+          email: { $regex: new RegExp(`^${escapedEmail}$`, "i") },
+        });
+      }
     } else if (cleanedPhone) {
-      logger.info("[PASSWORD LOGIN] Looking up by phone:", cleanedPhone);
       user = await User.findOne({ phone: cleanedPhone }).select("+passwordHash");
     }
 
-    // DEBUG: Log what we found
-    logger.info("[PASSWORD LOGIN] User found:", !!user);
-    if (user) {
-      logger.info("[PASSWORD LOGIN] User details:", {
-        _id: user._id?.toString(),
-        email: user.email,
-        phone: user.phone,
-        hasPasswordHash: !!user.passwordHash,
-        oauthProviders: (user as any).oauthProviders?.length || 0,
-        isDeleted: (user as any).isDeleted,
-      });
-    } else if (email) {
-      // Try case-insensitive search to see if email exists with different case
-      const altUser = await User.findOne({ 
-        email: { $regex: new RegExp(`^${String(email).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') } 
-      });
-      if (altUser) {
-        logger.info("[PASSWORD LOGIN] Found user with case-insensitive match:", {
-          _id: altUser._id?.toString(),
-          storedEmail: altUser.email,
-          searchedEmail: String(email).toLowerCase(),
-        });
-      }
-    }
-    logger.info("=".repeat(60) + "\n");
+    logger.info("[PASSWORD LOGIN] Credential lookup completed", { matched: !!user });
 
     if (user && ((user as any).isDeleted || (user as any).deletedAt)) {
       res.status(403).json({ message: "Account is deleted" });
@@ -429,11 +502,16 @@ export const _loginDeprecated = async (
     const isPhoneVerified = !!(user as any).mobileVerified || !!(user as any).isProfileComplete;
     const profileCompleted = hasName && hasPhone;
 
-    logger.info("[LOGIN] user found:", !!user);
+    logger.info("[LOGIN] Authentication succeeded");
 
+    const safeUser = toSafeUserResponse(user);
     res.json({
       message: "Login successful",
-      user: toSafeUserResponse(user),
+      user: {
+        ...safeUser,
+        profileCompleted,
+        isProfileComplete: profileCompleted,
+      },
       accessToken,
       refreshToken,
       token: accessToken,
@@ -448,7 +526,7 @@ export const _loginDeprecated = async (
         })
       );
     } catch (e) {
-      logger.error("[authController] failed to publish ACCOUNT_NEW_LOGIN", e);
+      logAuthError("Failed to publish account login event", e);
     }
   } catch (error) {
     res.status(500).json({ error: "Login failed" });
@@ -476,7 +554,11 @@ export const oauth = async (
     if (!user) {
       // Check if user exists with this email
       user = await User.findOne({ email: emailStr });
-      if (user && !user.isDeleted) {
+      if (user) {
+        const accessError = accountAccessError(user);
+        if (accessError) {
+          return res.status(accessError.status).json({ error: accessError.error, message: accessError.message });
+        }
         // Link OAuth provider to existing user
         user.oauthProviders = user.oauthProviders || [];
         user.oauthProviders.push({ provider: providerStr as IOAuthProvider["provider"], providerId: providerIdStr });
@@ -507,6 +589,11 @@ export const oauth = async (
           token: onboardingToken,
         });
       }
+    }
+
+    const oauthAccessError = accountAccessError(user);
+    if (oauthAccessError) {
+      return res.status(oauthAccessError.status).json({ error: oauthAccessError.error, message: oauthAccessError.message });
     }
 
     // Generate tokens
@@ -557,25 +644,43 @@ export const refresh = async (
       return;
     }
 
-    // Check if refresh token is blacklisted
+    // Revocation storage is part of the authentication decision. A Redis error
+    // must not turn a revoked refresh token into a valid session.
+    const redisClient = require('../../../config/redis').default;
     try {
-      const redisClient = require('../../../config/redis').default;
       const isBlacklisted = await redisClient.get(`blacklist:refresh:${refreshToken}`);
       if (isBlacklisted) {
         res.status(401).json({ message: "Refresh token revoked - please login again" });
         return;
       }
-    } catch (redisError) {
-      // Redis not available, proceed with token verification
+    } catch {
+      return res.status(503).json({ error: "AUTH_REVOCATION_UNAVAILABLE", message: "Unable to verify session. Please retry." });
     }
 
     const decoded = jwt.verify(refreshToken, JWT_REFRESH_SECRET) as any;
     const userId = decoded.userId || decoded.id;
     const user = await new IdentityRepository().findById(userId);
 
-    if (!user || user.isDeleted || user.deletedAt || user.status === "suspended") {
+    const accessError = accountAccessError(user);
+    if (!user || accessError) {
       res.status(401).json({ message: "Invalid refresh token" });
       return;
+    }
+
+    // Refresh tokens rotate once. NX is atomic in Redis, so concurrent requests
+    // using the same old token cannot each mint a fresh session.
+    const oldTokenTtl = tokenTtlSeconds(refreshToken, 7 * 24 * 60 * 60);
+    try {
+      const rotation = await redisClient.set(
+        `blacklist:refresh:${refreshToken}`,
+        'rotated',
+        { EX: oldTokenTtl, NX: true },
+      );
+      if (rotation !== "OK" && rotation !== true) {
+        return res.status(401).json({ message: "Refresh token already used - please login again" });
+      }
+    } catch {
+      return res.status(503).json({ error: "AUTH_REVOCATION_UNAVAILABLE", message: "Unable to rotate session. Please retry." });
     }
 
     const accessToken = jwt.sign(
@@ -607,7 +712,7 @@ export const logout = async (
   res: Response
 ): Promise<Response | void> => {
   try {
-    // Get user from auth middleware
+    // The access token has already been verified by authenticateToken.
     const userId = req.user?._id || req.userId;
     
     // Extract tokens from request body and headers
@@ -618,41 +723,58 @@ export const logout = async (
     // Import Redis client for token blacklisting
     const redisClient = require('../../../config/redis').default;
     
-    let tokensRevoked = 0;
-    
-    // Blacklist access token (24h expiry)
-    if (accessToken) {
-      try {
-        await redisClient.set(`blacklist:access:${accessToken}`, 'revoked', 24 * 60 * 60); // 24h TTL
-        tokensRevoked++;
-      } catch (error) {
-        // Failed to blacklist access token
-      }
+    if (!userId || !accessToken) {
+      return res.status(401).json({ success: false, message: "Authenticated session is required" });
     }
-    
-    // Blacklist refresh token (7d expiry)
+
+    const revocations: Array<{ key: string; ttl: number }> = [{
+      key: `blacklist:access:${accessToken}`,
+      ttl: tokenTtlSeconds(accessToken, 24 * 60 * 60),
+    }];
+
     if (refreshToken) {
       try {
-        await redisClient.set(`blacklist:refresh:${refreshToken}`, 'revoked', 7 * 24 * 60 * 60); // 7d TTL
-        tokensRevoked++;
-      } catch (error) {
-        // Failed to blacklist refresh token
+        const decodedRefresh = jwt.verify(refreshToken, JWT_REFRESH_SECRET) as any;
+        const refreshUserId = decodedRefresh.userId || decodedRefresh.id;
+        if (!refreshUserId || String(refreshUserId) !== String(userId)) {
+          return res.status(400).json({ success: false, message: "Refresh token does not belong to this session" });
+        }
+        revocations.push({
+          key: `blacklist:refresh:${refreshToken}`,
+          ttl: tokenTtlSeconds(refreshToken, 7 * 24 * 60 * 60),
+        });
+      } catch {
+        return res.status(400).json({ success: false, message: "Invalid refresh token" });
       }
     }
-    
-    // Additional security: Invalidate all user sessions (optional)
-    if (userId) {
-      try {
-        await redisClient.set(`user_session_revoked:${userId}`, Date.now().toString(), 7 * 24 * 60 * 60);
-      } catch (error) {
-        // Failed to invalidate user session
+
+    try {
+      if (typeof redisClient.multi === "function") {
+        const transaction = redisClient.multi();
+        for (const entry of revocations) {
+          transaction.set(entry.key, "revoked", { EX: entry.ttl });
+        }
+        const result = await transaction.exec();
+        if (!Array.isArray(result) || result.length !== revocations.length || result.some((value: unknown) => value == null)) {
+          throw new Error("Token revocation transaction did not confirm all writes");
+        }
+      } else {
+        // Lightweight test doubles may not implement MULTI; production Redis
+        // clients use the atomic transaction branch above.
+        for (const entry of revocations) {
+          const result = await redisClient.set(entry.key, "revoked", { EX: entry.ttl });
+          if (result !== "OK" && result !== true) throw new Error("Token revocation write failed");
+        }
       }
+    } catch (error) {
+      logAuthError("Logout token revocation failed", error);
+      return res.status(503).json({ success: false, error: "AUTH_REVOCATION_UNAVAILABLE", message: "Unable to revoke session. Please retry." });
     }
-    
-    res.json({ 
+
+    return res.json({
       success: true,
       message: "Logout successful",
-      tokensRevoked
+      tokensRevoked: revocations.length,
     });
   } catch (error) {
     res.status(500).json({ 
@@ -670,14 +792,7 @@ export const googleCallback = async (
   try {
     const user = req.user as any;
 
-    logger.info("=== GOOGLE CALLBACK START ===");
-    logger.info("req.user:", req.user);
-    logger.info("signupRequired:", (req.user as any)?._signupRequired);
-    logger.info("email:", (req.user as any)?.email);
-    logger.info("FRONTEND_URL:", process.env.FRONTEND_URL);
-    logger.info("================================");
-
-    logger.info("[OAuth][googleCallback] Signup required:", user?._signupRequired);
+    logger.info("Google OAuth callback received", { onboardingRequired: !!user?._signupRequired });
 
     if (!user) {
       // Redirect to frontend with error
@@ -720,6 +835,12 @@ export const googleCallback = async (
       return;
     }
 
+    const accessError = accountAccessError(user);
+    if (accessError) {
+      res.redirect(`${process.env.FRONTEND_URL || "http://localhost:3000"}/auth/callback?error=${encodeURIComponent(accessError.error)}`);
+      return;
+    }
+
     // Generate tokens
     const accessToken = jwt.sign(
       { userId: user._id, phone: user.phone, role: user.role },
@@ -748,7 +869,7 @@ export const googleCallback = async (
 
     res.redirect(redirectUrl.toString());
   } catch (error) {
-    logger.error("Google OAuth callback error:", error);
+    logAuthError("Google OAuth callback failed", error);
     const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
     res.redirect(`${frontendUrl}/auth/callback?error=callback_failed`);
     return;
@@ -797,7 +918,7 @@ export const googleMobileAuth = async (
       return res.status(400).json({ error: "Google account has no email" });
     }
 
-    logger.info("[GoogleMobileAuth] Verified token for email:", email);
+    logger.info("Google mobile identity token verified");
 
     if (payload.email_verified !== true) {
       return res.status(401).json({ error: "Google account email is not verified" });
@@ -812,6 +933,13 @@ export const googleMobileAuth = async (
       return res.status(403).json({ error: "Account is deleted" });
     }
     let user = resolution.state === "existing" ? resolution.user : null;
+
+    if (user) {
+      const accessError = accountAccessError(user);
+      if (accessError) {
+        return res.status(accessError.status).json({ error: accessError.error, message: accessError.message });
+      }
+    }
 
     if (!user) {
       // New user - need phone number for signup
@@ -861,7 +989,7 @@ export const googleMobileAuth = async (
       { expiresIn: REFRESH_TOKEN_EXPIRY } as jwt.SignOptions
     );
 
-    logger.info("[GoogleMobileAuth] Login successful for user:", user._id);
+    logger.info("Google mobile authentication succeeded");
 
     return res.json({
       message: "Login successful",
@@ -870,7 +998,7 @@ export const googleMobileAuth = async (
       user: toSafeUserResponse(user),
     });
   } catch (error: any) {
-    logger.error("Google mobile auth error:", error);
+    logAuthError("Google mobile authentication failed", error);
     return res.status(500).json({ error: "Google authentication failed" });
   }
 };
@@ -945,14 +1073,14 @@ export const _changePasswordDeprecated = async (
         })
       );
     } catch (e) {
-      logger.error("[authController] failed to publish ACCOUNT_PASSWORD_CHANGED", e);
+      logAuthError("Failed to publish account password change event", e);
     }
 
     res.json({
       message: "Password changed successfully",
     });
   } catch (error) {
-    logger.error("Change password error:", error);
+    logAuthError("Password change failed", error);
     res.status(500).json({ error: "Failed to change password" });
     return;
   }
@@ -964,11 +1092,6 @@ export const sendAuthOTP = async (
   res: Response
 ): Promise<Response | void> => {
   try {
-    console.log("🔥 OTP API HIT");
-    console.log("📱 Request body:", req.body);
-    console.log("⚙️ MOCK_OTP (raw):", process.env.MOCK_OTP);
-    console.log("⚙️ MOCK_OTP === 'true':", process.env.MOCK_OTP === "true");
-
     const { phone } = req.body;
 
     if (!phone) {
@@ -985,7 +1108,7 @@ export const sendAuthOTP = async (
     }
 
     const cleanedPhone = String(phone).replace(/\D/g, "");
-    logger.info("[OTP LOGIN] Looking up by phone:", cleanedPhone);
+    logger.info("[OTP LOGIN] Account lookup started");
 
     // ============================================================
     // USER LOOKUP (Phone only)
@@ -993,18 +1116,7 @@ export const sendAuthOTP = async (
     let user: any = null;
     user = await User.findOne({ phone: cleanedPhone });
 
-    // DEBUG: Log what we found
-    logger.info("[OTP LOGIN] User found:", !!user);
-    if (user) {
-      logger.info("[OTP LOGIN] User details:", {
-        _id: user._id?.toString(),
-        phone: user.phone,
-        hasPasswordHash: !!user.passwordHash,
-        oauthProviders: user.oauthProviders?.length || 0,
-        isDeleted: user.isDeleted,
-        status: user.status,
-      });
-    }
+    logger.info("[OTP LOGIN] Account lookup completed", { matched: !!user });
 
     // ============================================================
     // NEW USER FLOW - Send OTP for onboarding
@@ -1017,7 +1129,7 @@ export const sendAuthOTP = async (
 
       // Soft-deleted user → 400
       if (user.isDeleted || user.deletedAt) {
-        logger.info("[OTP LOGIN] Account is deleted:", user._id);
+        logger.info("[OTP LOGIN] Account is deactivated");
         return res.status(400).json({
           message: "This account has been deactivated. Please contact support.",
         });
@@ -1025,14 +1137,14 @@ export const sendAuthOTP = async (
 
       // Suspended/inactive user → 400
       if (user.status === "suspended") {
-        logger.info("[OTP LOGIN] Account is suspended:", user._id);
+        logger.info("[OTP LOGIN] Account is suspended");
         return res.status(400).json({
           message: "This account has been suspended. Please contact support.",
         });
       }
 
       if (user.status === "pending") {
-        logger.info("[OTP LOGIN] Account is pending:", user._id);
+        logger.info("[OTP LOGIN] Account is pending");
         return res.status(400).json({
           message: "This account is pending verification. Please complete registration first.",
         });
@@ -1047,12 +1159,6 @@ export const sendAuthOTP = async (
     // Generate 6-digit OTP
     const otp = generateOTP();
     
-    // CRITICAL: LOG OTP PROMINENTLY FOR DEVELOPER
-    console.log("\n" + "=".repeat(50));
-    console.log("🔐 [AUTH] GENERATED OTP FOR:", targetPhone);
-    console.log("👉 OTP CODE:", otp);
-    console.log("=".repeat(50) + "\n");
-
     // Create OTP record (phone-based only)
     const otpPayload: any = {
       phone: String(targetPhone).replace(/\D/g, ""),
@@ -1065,25 +1171,25 @@ export const sendAuthOTP = async (
 
     const otpRecord = new Otp(otpPayload);
     await otpRecord.save();
-    console.log("💾 OTP saved to DB:", { phone: otpPayload.phone, type: otpPayload.type });
 
     // MOCK MODE: Skip SMS sending in development
-    if (process.env.MOCK_OTP === "true") {
-      console.log("\n" + "🧪".repeat(15));
-      console.log("🧪 MOCK MODE ACTIVE - NOT SENDING SMS");
-      console.log("👉 TARGET PHONE:", targetPhone);
-      console.log("🔑 USE THIS OTP:", otp);
-      console.log("🧪".repeat(15) + "\n");
-      
+    if (process.env.NODE_ENV === "development" && process.env.MOCK_OTP === "true") {
+      // Print mock codes to the backend console so they are visible via
+      // `docker compose logs backend` during local development.
+      if (process.env.NODE_ENV === "development") {
+        logger.info("[MOCK OTP] Login/signup verification code generated", {
+          phone: String(targetPhone).replace(/\D/g, ""),
+          type: otpPayload.type,
+          otp,
+          expiresInSeconds: 600,
+        });
+      }
       const mockResponse: any = {
         message: "OTP sent successfully (mock mode)",
         expiresIn: 600,
         sentTo: "phone",
         isNewUser: !user, // Indicate if this is a new user
       };
-      if (process.env.NODE_ENV === "development") {
-        mockResponse.otp = otp;
-      }
       return res.json(mockResponse);
     }
 
@@ -1098,8 +1204,7 @@ export const sendAuthOTP = async (
       isNewUser: !user, // Indicate if this is a new user for frontend routing
     });
   } catch (error: any) {
-    console.error("❌ OTP ERROR:", error);
-    logger.error("sendAuthOTP error:", error);
+    logAuthError("OTP delivery failed", error);
     res.status(500).json({ 
       message: "Failed to send OTP",
       details: process.env.NODE_ENV === "development" ? error.message : undefined
@@ -1124,7 +1229,7 @@ export const verifyAuthOTP = async (
 
     // Validate OTP format (must be 6 digits)
     if (!/^\d{6}$/.test(String(otp))) {
-      logger.warn("[OTP VERIFY] Invalid OTP format:", otp);
+      logger.warn("[OTP VERIFY] Invalid OTP format");
       return res.status(400).json({ error: "OTP must be 6 digits" });
     }
 
@@ -1138,6 +1243,13 @@ export const verifyAuthOTP = async (
     let user: any | null = null;
     user = await User.findOne({ phone: normalizedPhone });
 
+    if (user) {
+      const accessError = accountAccessError(user);
+      if (accessError) {
+        return res.status(accessError.status).json({ error: accessError.error, message: accessError.message });
+      }
+    }
+
     // Determine OTP type based on user existence
     const otpType = user ? "login" : "signup";
 
@@ -1150,13 +1262,13 @@ export const verifyAuthOTP = async (
     }).sort({ createdAt: -1 });
 
     if (!otpRecord) {
-      logger.warn("[OTP VERIFY] No valid OTP found for:", { phone: normalizedPhone, type: otpType });
+      logger.warn("[OTP VERIFY] No valid OTP found", { type: otpType });
       return res.status(400).json({ error: "Invalid or expired OTP" });
     }
 
     // Check attempts BEFORE verification
     if (otpRecord.attempts >= 3) {
-      logger.warn("[OTP VERIFY] Max attempts exceeded for:", normalizedPhone);
+      logger.warn("[OTP VERIFY] Max attempts exceeded");
       return res.status(400).json({
         error: "Maximum OTP attempts exceeded. Please request a new OTP.",
       });
@@ -1169,12 +1281,7 @@ export const verifyAuthOTP = async (
       otpRecord.attempts += 1;
       await otpRecord.save();
       
-      logger.warn("[OTP VERIFY] Invalid OTP attempt:", {
-        phone: normalizedPhone,
-        attempts: otpRecord.attempts,
-        providedOtp: otp,
-        expectedOtp: otpRecord.otp
-      });
+      logger.warn("[OTP VERIFY] Invalid OTP attempt", { attempts: otpRecord.attempts });
       
       return res.status(400).json({
         error: `Invalid OTP. ${3 - otpRecord.attempts} attempts remaining.`,
@@ -1182,7 +1289,7 @@ export const verifyAuthOTP = async (
     }
 
     // OTP is valid - mark as used
-    logger.info("[OTP VERIFY] OTP verified successfully for:", normalizedPhone);
+    logger.info("[OTP VERIFY] OTP verified successfully");
     otpRecord.isUsed = true;
     await otpRecord.save();
 
@@ -1202,20 +1309,7 @@ export const verifyAuthOTP = async (
     // ============================================================
     // EXISTING USER FLOW - Login
     // ============================================================
-    logger.info("[OTP VERIFY] Existing user - logging in:", user._id);
-
-    // Check for deleted/suspended accounts
-    if (user.isDeleted || user.deletedAt) {
-      return res.status(400).json({
-        error: "This account has been deactivated. Please contact support.",
-      });
-    }
-
-    if (user.status === "suspended") {
-      return res.status(400).json({
-        error: "This account has been suspended. Please contact support.",
-      });
-    }
+    logger.info("[OTP VERIFY] Existing account authentication succeeded");
 
     // Successful OTP login means the phone is verified for this account
     // Use updateOne to avoid triggering validation on other fields (e.g., old addresses missing required fields)
@@ -1250,23 +1344,22 @@ export const verifyAuthOTP = async (
     const profileCompleted = hasName && hasPhone;
 
     // DEBUG: Log profile completion status
-    logger.info("[OTP VERIFY] Profile completion check:", {
-      name: resolvedName,
-      phone: resolvedPhone10,
-      hasName,
-      hasPhone,
-      profileCompleted,
-    });
+    logger.info("[OTP VERIFY] Profile completion evaluated", { profileCompleted });
 
+    const safeUser = toSafeUserResponse(user);
     res.json({
       message: "Login successful",
-      user: toSafeUserResponse(user),
+      user: {
+        ...safeUser,
+        profileCompleted,
+        isProfileComplete: profileCompleted,
+      },
       accessToken,
       refreshToken,
       token: accessToken,
     });
   } catch (error) {
-    logger.error("Verify auth OTP error:", error);
+    logAuthError("OTP verification failed", error);
     res.status(500).json({ error: "Failed to verify OTP" });
     return;
   }
@@ -1299,7 +1392,7 @@ export const checkPhoneExists = async (
         : "Phone number is available",
     });
   } catch (error) {
-    logger.error("Check phone exists error:", error);
+    logAuthError("Phone existence check failed", error);
     return res.status(500).json({ error: "Failed to check phone number" });
   }
 };
@@ -1311,10 +1404,7 @@ export const completeProfile = async (
 ): Promise<Response | void> => {
   try {
     // Log request for debugging
-    logger.info("completeProfile called", {
-      body: req.body,
-      userId: (req as any).userId || (req as any).user?._id || (req as any).user?.id,
-    });
+    logger.info("Profile completion requested");
 
     const userId = (req as any).userId || (req as any).user?._id || (req as any).user?.id;
 
@@ -1443,12 +1533,7 @@ export const completeProfile = async (
 
     return res.status(200).json({ success: true, user: safeUser });
   } catch (err: any) {
-    logger.error("completeProfile error:", err);
-    
-    // Log the full error stack for debugging
-    if (err.stack) {
-      logger.error("Error stack:", err.stack);
-    }
+    logAuthError("Profile completion failed", err);
     
     // Handle validation errors specifically
     if (err.name === 'ValidationError') {
@@ -1480,7 +1565,6 @@ export const getMe = async (
   try {
     const userId = (req as any).userId || (req as any).user?._id;
     
-    logger.info("[getMe] Called with userId:", userId);
     
     if (!userId) {
       return res.status(401).json({ message: "Authentication required" });
@@ -1491,14 +1575,6 @@ export const getMe = async (
       return res.status(404).json({ message: "User not found" });
     }
 
-    logger.info("[getMe] Found user:", {
-      id: user._id,
-      name: user.name,
-      email: user.email,
-      phone: user.phone,
-      avatar: user.avatar,
-      oauthProviders: user.oauthProviders?.length || 0,
-    });
 
     // Authoritative profile completion check (server-side)
     const resolvedName = String((user as any).name || (user as any).fullName || "").trim();
@@ -1519,11 +1595,10 @@ export const getMe = async (
       authState: "ACTIVE",
     };
 
-    logger.info("[getMe] Returning safeUser:", safeUser);
 
     res.status(200).json({ user: safeUser });
   } catch (error: any) {
-    logger.error("Get profile error:", error);
+    logAuthError("Profile retrieval failed", error);
     res.status(500).json({ message: "Failed to fetch profile" });
   }
 };
@@ -1540,16 +1615,14 @@ export const deleteAccount = async (
       return res.status(401).json({ message: "Authentication required" });
     }
 
-    const user = await User.findById(userId);
-    if (!user) {
-      return res.status(404).json({ message: "User not found" });
-    }
-
-    await User.findByIdAndDelete(userId);
-
-    res.json({ message: "Account deleted successfully" });
+    await deleteAccountAcrossStores(String(userId), {
+      accessToken: req.headers.authorization?.replace(/^Bearer\s+/i, ""),
+      refreshToken: req.body?.refreshToken,
+    });
+    return res.json({ message: "Account deactivated successfully" });
   } catch (error: any) {
-    logger.error("Delete account error:", error);
-    res.status(500).json({ message: "Failed to delete account" });
+    logAuthError("Account deletion failed", error);
+    const status = error?.code === "ACCOUNT_NOT_FOUND" ? 404 : error?.partial ? 503 : 500;
+    res.status(status).json({ error: error?.code || "ACCOUNT_DELETION_FAILED", message: error?.message || "Failed to delete account" });
   }
 };

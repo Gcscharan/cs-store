@@ -1,0 +1,3 @@
+# Batch 05 — status
+
+**Software complete for approved contracts.** Search validation/text-first aggregation/query-log redaction passed 19/19 focused tests; web/mobile stale-result handling is implemented. Review ownership/scope and HTTP(S)-only image changes passed 54/54 backend and mobile adapter tests 6/6. Wishlist backend integration passed 5/5, web API 2/2, mobile 3/3. Support history/owner isolation/replies passed 8/8 backend and 15/15 mobile tests. Referral UI/API does not fabricate rewards; attribution/reward processing remains unconfigured pending policy. Semantic search provider runtime remains unverified.

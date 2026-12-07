@@ -15,7 +15,7 @@ import {
 import { useNavigation } from '@react-navigation/native';
 import { Colors } from '../../constants/colors';
 import AdminHeader from '../../components/admin/AdminHeader';
-import { useDeleteAdminProductMutation, useGetAdminProductsQuery } from '../../api/adminApi';
+import { useDeleteAdminProductMutation, useGetAdminProductsQuery, useUpdateAdminProductMutation } from '../../api/adminApi';
 import { MASTER_CATEGORIES, getBackendCategories } from '../../constants/categoriesConfig';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useProductSocket } from '../../hooks/useProductSocket';
@@ -186,6 +186,7 @@ const AdminProductsScreen: React.FC = () => {
   const { data, isFetching, error, refetch } = useGetAdminProductsQuery(undefined);
   const allProducts: ProductLike[] = (data as any)?.products || [];
   const [deleteProduct, { isLoading: deleting }] = useDeleteAdminProductMutation();
+  const [updateProduct, { isLoading: updating }] = useUpdateAdminProductMutation();
 
   const counts = useMemo(() => ({
     all:       allProducts.length,
@@ -220,7 +221,34 @@ const AdminProductsScreen: React.FC = () => {
   const confirmDelete = (id: string, name: string) => {
     Alert.alert('Delete Product', `Delete "${name}"?`, [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: () => deleteProduct(id).unwrap() },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await deleteProduct(id).unwrap();
+          } catch (err: any) {
+            Alert.alert('Delete failed', err?.data?.message || 'Could not delete this product. Please try again.');
+          }
+        },
+      },
+    ]);
+  };
+
+  const confirmDeactivate = (id: string, name: string) => {
+    Alert.alert('Deactivate Product', `Hide "${name}" from the customer catalog?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Deactivate',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await updateProduct({ id, status: 'draft' }).unwrap();
+          } catch (err: any) {
+            Alert.alert('Deactivation failed', err?.data?.message || 'Could not deactivate this product. Please try again.');
+          }
+        },
+      },
     ]);
   };
 
@@ -285,7 +313,7 @@ const AdminProductsScreen: React.FC = () => {
         <Animated.FlatList
           data={filtered}
           keyExtractor={item => String(item._id)}
-          refreshControl={<RefreshControl refreshing={isFetching || deleting} onRefresh={refetch} />}
+          refreshControl={<RefreshControl refreshing={isFetching || deleting || updating} onRefresh={refetch} />}
           contentContainerStyle={s.list}
           style={{ opacity: fadeAnim }}
           ListHeaderComponent={<ListHeader />}
@@ -363,6 +391,18 @@ const AdminProductsScreen: React.FC = () => {
 
                     {/* Actions: edit + delete only */}
                     <View style={s.actions}>
+                      {item.status === 'published' && (
+                        <Pressable
+                          style={[s.actionBtn, (updating || deleting) && { opacity: 0.5 }]}
+                          onPress={() => confirmDeactivate(String(item._id), item.name)}
+                          disabled={updating || deleting}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Deactivate ${item.name}`}
+                          hitSlop={4}
+                        >
+                          <Ionicons name="eye-off-outline" size={17} color="#d97706" />
+                        </Pressable>
+                      )}
                       <Pressable
                         style={s.actionBtn}
                         onPress={() => navigation.navigate('AdminEditProduct', { product: item })}
@@ -373,6 +413,9 @@ const AdminProductsScreen: React.FC = () => {
                       <Pressable
                         style={[s.actionBtn, s.actionBtnDel]}
                         onPress={() => confirmDelete(String(item._id), item.name)}
+                        disabled={deleting || updating}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Delete ${item.name}`}
                         hitSlop={4}
                       >
                         <Ionicons name="trash-outline" size={17} color="#ef4444" />

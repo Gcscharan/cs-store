@@ -15,6 +15,7 @@ const OrderTrackingPage = () => {
   const navigate = useNavigate();
   const [order, setOrder] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Use socket for real-time updates
   const { orderStatus, paymentStatus } = useOrderUpdates(id || "");
@@ -43,51 +44,17 @@ const OrderTrackingPage = () => {
       if (response.ok) {
         const data = await response.json();
         setOrder((data as any)?.order ?? data);
+        setLoadError(null);
         return;
       }
-
-      // Fallback to mock data for demo
-      setOrder({
-        _id: id,
-        items: [
-          { name: "Rice 1kg", qty: 2, price: 50 },
-          { name: "Dal 500g", qty: 1, price: 80 },
-        ],
-        totalAmount: 180,
-        address: {
-          label: "Home",
-          addressLine: "123 Main Street",
-          city: "Hyderabad",
-          pincode: "500001",
-          lat: 17.385,
-          lng: 78.4867,
-        },
-        paymentStatus: "paid",
-        createdAt: new Date().toISOString(),
-        deliveryPartner: {
-          name: "Rajesh Kumar",
-          phone: "9876543210",
-          vehicleType: "bike",
-        },
-        timeline: [
-          { key: "ORDER_PLACED", state: "completed", timestamp: new Date().toISOString() },
-          { key: "ORDER_CONFIRMED", state: "completed", timestamp: new Date().toISOString() },
-          { key: "ORDER_PACKED", state: "completed", timestamp: new Date().toISOString() },
-          {
-            key: "ORDER_IN_TRANSIT",
-            state: "current",
-            timestamp: new Date().toISOString(),
-            eta: {
-              start: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
-              end: new Date(Date.now() + 90 * 60 * 1000).toISOString(),
-              confidence: "high",
-            },
-          },
-          { key: "ORDER_DELIVERED", state: "pending" },
-        ],
-      });
+      setOrder(null);
+      setLoadError(response.status === 404
+        ? "This order could not be found."
+        : "We couldn't load this order right now. Please try again.");
     } catch (error) {
       console.error("Failed to fetch order:", error);
+      setOrder(null);
+      setLoadError("We couldn't load this order right now. Please check your connection and try again.");
     }
   }, [id]);
 
@@ -280,12 +247,20 @@ const OrderTrackingPage = () => {
           </h1>
           <div className="text-center py-12">
             <div className="text-6xl mb-4">❌</div>
-            <h3 className="text-xl font-semibold text-gray-900 mb-2">
-              Order not found
-            </h3>
-            <p className="text-gray-600">
-              The order you're looking for doesn't exist.
-            </p>
+            <h3 className="text-xl font-semibold text-gray-900 mb-2">{loadError ? "Order unavailable" : "Order not found"}</h3>
+            <p className="text-gray-600">{loadError || "The order you're looking for doesn't exist."}</p>
+            {loadError && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsLoading(true);
+                  void refreshOrder().finally(() => setIsLoading(false));
+                }}
+                className="mt-4 rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+              >
+                Retry
+              </button>
+            )}
           </div>
         </div>
       </motion.div>

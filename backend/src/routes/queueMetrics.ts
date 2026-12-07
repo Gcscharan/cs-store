@@ -8,6 +8,7 @@
 import { Router, Request, Response } from 'express';
 import { metricsCollector } from '../queues/metrics';
 import { logger } from '../utils/logger';
+import { authenticateToken, requireRole } from '../middleware/auth';
 
 const router = Router();
 
@@ -23,7 +24,7 @@ const router = Router();
  *   "timestamp": "2024-01-01T00:00:00.000Z"
  * }
  */
-router.get('/queues', async (req: Request, res: Response) => {
+router.get('/queues', authenticateToken, requireRole(['admin']), async (req: Request, res: Response) => {
   try {
     const metrics = await metricsCollector.collectAllMetrics();
     
@@ -46,7 +47,7 @@ router.get('/queues', async (req: Request, res: Response) => {
  * 
  * Get metrics for a specific queue
  */
-router.get('/queues/:queueName', async (req: Request, res: Response) => {
+router.get('/queues/:queueName', authenticateToken, requireRole(['admin']), async (req: Request, res: Response) => {
   try {
     const { queueName } = req.params;
     const metrics = await metricsCollector.collectQueueMetrics(queueName);
@@ -72,7 +73,7 @@ router.get('/queues/:queueName', async (req: Request, res: Response) => {
  * 
  * Response: text/plain with Prometheus metrics
  */
-router.get('/queues/prometheus', async (req: Request, res: Response) => {
+router.get('/queues/prometheus', authenticateToken, requireRole(['admin']), async (req: Request, res: Response) => {
   try {
     const prometheusMetrics = await metricsCollector.getPrometheusMetrics();
     

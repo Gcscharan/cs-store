@@ -42,12 +42,20 @@ type PreviewCluster = {
   orderCount: number;
   distanceKm: number;
   estimatedTimeMin: number;
+  isOutlierRoute?: boolean;
+  outlierReason?: string;
   orders: Array<string | PreviewOrder>;
   routePath?: string[];
 };
 
 type ClustersResponse = {
   clusters: PreviewCluster[];
+  unclusteredOrders?: Array<{ orderId: string; reason: string }>;
+  clusterRules?: {
+    maxOrdersPerCluster: number;
+    maxGoogleRouteDistanceKm: number;
+    maxCustomerDrivingDistanceKm: number;
+  };
 };
 
 const ClusterOrdersScreen: React.FC = () => {
@@ -66,6 +74,8 @@ const ClusterOrdersScreen: React.FC = () => {
 
   // Extract clusters from response
   const clusters: PreviewCluster[] = (data as ClustersResponse)?.clusters || [];
+  const unclusteredOrders = (data as ClustersResponse)?.unclusteredOrders || [];
+  const clusterRules = (data as ClustersResponse)?.clusterRules;
 
   // Helper function to get order ID from string or PreviewOrder
   const getOrderId = (o: string | PreviewOrder): string => {
@@ -212,8 +222,19 @@ const ClusterOrdersScreen: React.FC = () => {
           }
         />
         <View style={styles.centerContent}>
-          <Text style={styles.emptyTitle}>No packed orders</Text>
-          <Text style={styles.emptySubtext}>Pack orders to see them grouped into clusters</Text>
+          <Text style={styles.emptyTitle}>
+            {unclusteredOrders.length > 0 ? 'No orders could be routed' : 'No packed orders'}
+          </Text>
+          <Text style={styles.emptySubtext}>
+            {unclusteredOrders.length > 0
+              ? `${unclusteredOrders.length} packed order(s) need valid locations or a Google driving route.`
+              : 'Pack orders to see nearby customers grouped into clusters.'}
+          </Text>
+          {unclusteredOrders.map((order) => (
+            <Text key={order.orderId} style={styles.unclusteredText}>
+              Order {order.orderId.slice(-6)}: {order.reason}
+            </Text>
+          ))}
         </View>
       </View>
     );
@@ -242,6 +263,23 @@ const ClusterOrdersScreen: React.FC = () => {
         data={clusters}
         keyExtractor={(item, idx) => item.tempClusterId || `cluster-${idx}`}
         contentContainerStyle={styles.listContent}
+        ListHeaderComponent={(
+          <View>
+            <Text style={styles.clusterRulesText}>
+              Google Maps road groups · up to {clusterRules?.maxOrdersPerCluster || 5} orders · within {clusterRules?.maxCustomerDrivingDistanceKm || 3} km driving distance of anchor · route max {clusterRules?.maxGoogleRouteDistanceKm || 35} km
+            </Text>
+            {unclusteredOrders.length > 0 && (
+              <View style={styles.unclusteredCard}>
+                <Text style={styles.unclusteredTitle}>{unclusteredOrders.length} packed order(s) need location fixes</Text>
+                {unclusteredOrders.map((order) => (
+                  <Text key={order.orderId} style={styles.unclusteredText}>
+                    Order {order.orderId.slice(-6)}: {order.reason}
+                  </Text>
+                ))}
+              </View>
+            )}
+          </View>
+        )}
         renderItem={({ item: cluster }) => (
           <View style={styles.clusterCard}>
             {/* Cluster Header */}
@@ -249,6 +287,11 @@ const ClusterOrdersScreen: React.FC = () => {
               <View style={{ flex: 1 }}>
                 <Text style={styles.clusterLabel}>Cluster</Text>
                 <Text style={styles.clusterIdText}>{cluster.tempClusterId}</Text>
+                {cluster.isOutlierRoute && (
+                  <Text style={styles.outlierText}>
+                    Long route: {cluster.outlierReason || 'review distance before assignment'}
+                  </Text>
+                )}
               </View>
             </View>
 
@@ -262,7 +305,7 @@ const ClusterOrdersScreen: React.FC = () => {
                 </Text>
               </View>
               <View style={styles.metadataItem}>
-                <Text style={styles.metadataLabel}>Distance</Text>
+                <Text style={styles.metadataLabel}>Google road distance</Text>
                 <Text style={styles.metadataValue}>
                   {Number(cluster.distanceKm || 0).toFixed(1)} km
                 </Text>
@@ -335,6 +378,37 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: Colors.textSecondary,
     fontWeight: '600',
+  },
+  clusterRulesText: {
+    color: Colors.textSecondary,
+    fontSize: 12,
+    marginBottom: 12,
+  },
+  outlierText: {
+    color: '#92400e',
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 4,
+  },
+  unclusteredCard: {
+    backgroundColor: '#fffbeb',
+    borderColor: '#fcd34d',
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 12,
+  },
+  unclusteredTitle: {
+    color: '#92400e',
+    fontSize: 13,
+    fontWeight: '700',
+    marginBottom: 6,
+  },
+  unclusteredText: {
+    color: '#92400e',
+    fontSize: 12,
+    marginTop: 4,
+    textAlign: 'center',
   },
   errorText: {
     fontSize: 16,

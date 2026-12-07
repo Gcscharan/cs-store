@@ -1,25 +1,27 @@
 import { logger } from './logger';
 import { Resend } from "resend";
 
-const resend = new Resend(
-  process.env.RESEND_API_KEY || "re_DnBkmXhh_JQXCyhVPPX1PNJQhZ2vKmCFx"
-);
+const getResend = (): Resend | null => {
+  const apiKey = process.env.RESEND_API_KEY;
+  return apiKey ? new Resend(apiKey) : null;
+};
 
 export const sendDeliveryOtpEmail = async (
   email: string,
   otp: string,
   orderId: string
 ): Promise<void> => {
-  const isDevelopment = process.env.NODE_ENV === "development";
+  const isDevelopmentMock = process.env.NODE_ENV === "development" && process.env.MOCK_OTP === "true";
 
   // Console fallback for development
-  if (isDevelopment) {
+  if (isDevelopmentMock) {
     logger.info("=".repeat(80));
     logger.info("📧 DELIVERY OTP EMAIL SENT (CONSOLE MODE)");
     logger.info("=".repeat(80));
-    logger.info(`📧 To: ${email}`);
-    logger.info(`📦 Order ID: ${orderId}`);
-    logger.info(`🔑 OTP: ${otp}`);
+    logger.info("[MOCK OTP] Delivery verification code generated", {
+      orderId,
+      otp,
+    });
     logger.info(`⏰ Valid for: 10 minutes`);
     logger.info(`📅 Time: ${new Date().toLocaleString()}`);
     logger.info("=".repeat(80));
@@ -30,6 +32,8 @@ export const sendDeliveryOtpEmail = async (
 
   try {
     // Try Resend API for production
+    const resend = getResend();
+    if (!resend) throw new Error("RESEND_API_KEY is not configured");
     const { data, error } = await resend.emails.send({
       from: "CS Store <onboarding@resend.dev>",
       to: [email],
@@ -95,9 +99,7 @@ export const sendDeliveryOtpEmail = async (
       logger.info("=".repeat(80));
       logger.info("📧 DELIVERY OTP EMAIL (FALLBACK - RESEND FAILED)");
       logger.info("=".repeat(80));
-      logger.info(`📧 To: ${email}`);
-      logger.info(`📦 Order ID: ${orderId}`);
-      logger.info(`🔑 OTP: ${otp}`);
+      logger.info("Delivery OTP email fallback activated", { orderId });
       logger.info("=".repeat(80));
       return;
     }
@@ -109,9 +111,10 @@ export const sendDeliveryOtpEmail = async (
     logger.info("=".repeat(80));
     logger.info("📧 DELIVERY OTP EMAIL (FALLBACK - ERROR)");
     logger.info("=".repeat(80));
-    logger.info(`📧 To: ${email}`);
-    logger.info(`📦 Order ID: ${orderId}`);
-    logger.info(`🔑 OTP: ${otp}`);
+    logger.info("[MOCK OTP] Delivery verification code generated", {
+      orderId,
+      otp,
+    });
     logger.info("=".repeat(80));
   }
 };

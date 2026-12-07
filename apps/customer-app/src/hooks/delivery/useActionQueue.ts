@@ -61,8 +61,9 @@ export const VALID_TRANSITIONS: Record<string, string[]> = {
   pending:    ['assigned'],
   assigned:   ['picked_up'],
   picked_up:  ['in_transit'],
-  in_transit: ['arrived'],
-  arrived:    ['delivered', 'failed', 'escalated'],
+  in_transit: ['arrived', 'failed'],
+  out_for_delivery: ['failed'],
+  arrived:    ['delivered', 'failed'],
 };
 
 // ─── Hook ─────────────────────────────────────────────────────────────────────

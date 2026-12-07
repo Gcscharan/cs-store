@@ -11,7 +11,7 @@ let lastSentTime = 0;
 
 TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error }) => {
   if (error) {
-    console.error('[TaskManager] Error in location task:', error);
+    console.error('[TaskManager] Error in location task:', error.message || 'UnknownError');
     return;
   }
 
@@ -80,7 +80,7 @@ TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error }) => {
         return;
       }
       
-      console.error('[TaskManager] Failed to sync background location, queuing offline:', err.message);
+      console.error('[TaskManager] Failed to sync background location, queuing offline:', err.name || 'UnknownError');
       
       const activeRouteId = await storage.getItem('activeRouteId');
       if (!activeRouteId) return;

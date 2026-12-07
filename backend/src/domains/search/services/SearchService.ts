@@ -41,6 +41,7 @@ export class SearchService {
         category: options.category,
         minPrice: options.minPrice,
         maxPrice: options.maxPrice,
+        rating: options.rating,
         sortBy: options.sortBy,
         sortOrder: options.sortOrder,
         suggest: false,

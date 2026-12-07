@@ -3,6 +3,7 @@ import { motion } from "framer-motion";
 import { useSelector, useDispatch } from "react-redux";
 import { RootState } from "../store";
 import {
+  addToCart,
   removeFromCart,
   updateCartItem,
   clearCartOnLogout,
@@ -11,17 +12,16 @@ import {
   useUpdateCartItemMutation,
   useRemoveFromCartMutation,
   useGetAddressesQuery,
+  useGetDeliveryQuoteQuery,
 } from "../store/api";
 import { Link, useNavigate } from "react-router-dom";
-import {
-  calculateDeliveryFee,
-} from "@vyaparsetu-platform/shared-utils";
 import { calculatePriceBreakdown, formatPrice } from "../utils/priceCalculator";
 import { getImageUrl, handleImageError } from "../utils/image";
 import ConfirmationDialog from "../components/ConfirmationDialog";
 import { CartPageSkeleton } from "../components/PageSkeletons";
 import { useCartPersistence } from "../hooks/useCartPersistence";
 import { useLanguage } from "../contexts/LanguageContext";
+import { canIncreaseCartQuantity, getAvailableCartStock, getCartAvailabilityMessage } from "../utils/cartAvailability";
 
 const CartPage = () => {
   const cart = useSelector((state: RootState) => state.cart);
@@ -30,6 +30,7 @@ const CartPage = () => {
   const dispatch = useDispatch();
   const { t } = useLanguage();
   const [isUpdating, setIsUpdating] = useState<string | null>(null);
+  const [cartMutationError, setCartMutationError] = useState<string | null>(null);
   const [addressUpdateTrigger, setAddressUpdateTrigger] = useState(0);
   const [deleteDialog, setDeleteDialog] = useState<{
     isOpen: boolean;
@@ -86,11 +87,24 @@ const CartPage = () => {
     return null;
   }, [addressesData, addressUpdateTrigger]);
 
-  // Calculate delivery fee using the same logic as CheckoutPage
-  const calculatedDeliveryFeeDetails = calculateDeliveryFee(
-    userAddress || undefined, // Pass undefined instead of null to satisfy IAddress type
-    cart.total
+  const deliveryAddressId = String((userAddress as any)?._id || "").trim();
+  const {
+    currentData: deliveryQuote,
+    isFetching: isFetchingDeliveryQuote,
+    isError: hasDeliveryQuoteError,
+    refetch: refetchDeliveryQuote,
+  } = useGetDeliveryQuoteQuery(
+    { addressId: deliveryAddressId },
+    { skip: !auth.isAuthenticated || !deliveryAddressId || cart.items.length === 0 }
   );
+
+  const hasCurrentDeliveryQuote = Boolean(
+    deliveryAddressId && deliveryQuote && !isFetchingDeliveryQuote && !hasDeliveryQuoteError && !isUpdating
+  );
+
+  const calculatedDeliveryFeeDetails = userAddress
+    ? deliveryQuote || { finalFee: 0, isFreeDelivery: false, requiresAddress: false }
+    : { finalFee: 0, isFreeDelivery: false, requiresAddress: true };
 
   // Calculate price breakdown using shared utility (same as CheckoutPage)
   const priceBreakdown = calculatePriceBreakdown(
@@ -124,6 +138,7 @@ const CartPage = () => {
 
     const prevQuantity = cart.items.find((item) => item.id === productId)?.quantity;
 
+    setCartMutationError(null);
     setIsUpdating(productId);
     try {
       // Update in Redux store first for immediate UI feedback
@@ -138,6 +153,7 @@ const CartPage = () => {
       }
     } catch (error) {
       console.error("Failed to update quantity:", error);
+      setCartMutationError("We couldn't update your cart. Please try again.");
       // Revert Redux state on error
       if (typeof prevQuantity === "number") {
         dispatch(updateCartItem({ id: productId, quantity: prevQuantity }));
@@ -148,6 +164,9 @@ const CartPage = () => {
   };
 
   const handleRemoveItem = async (productId: string) => {
+    const previousItem = cart.items.find((item) => item.id === productId);
+    setCartMutationError(null);
+    setIsUpdating(productId);
     try {
       // Remove from Redux store first for immediate UI feedback
       dispatch(removeFromCart(productId));
@@ -158,7 +177,12 @@ const CartPage = () => {
       }
     } catch (error) {
       console.error("Failed to remove item:", error);
-      // Note: For remove operations, we don't revert as the item is already removed from UI
+      // Restore only the item that failed to persist; do not overwrite any
+      // unrelated cart changes that may have completed concurrently.
+      if (previousItem) dispatch(addToCart(previousItem));
+      setCartMutationError("We couldn't remove that item from your cart. Please try again.");
+    } finally {
+      setIsUpdating(null);
     }
   };
 
@@ -212,6 +236,17 @@ const CartPage = () => {
             </div>
           )}
         </div>
+
+        {cartMutationError && (
+          <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+            <div className="flex items-center justify-between gap-3">
+              <span>{cartMutationError}</span>
+              <button type="button" className="font-semibold underline" onClick={() => setCartMutationError(null)}>
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
 
         {!auth.isAuthenticated ? (
           <div className="text-center py-12">
@@ -268,9 +303,10 @@ const CartPage = () => {
                 {/* Cart Items List */}
                 <div className="divide-y divide-gray-200">
                   {cart.items.map((item, index) => {
-                    const isOutOfStock = (item as any).isOutOfStock || item.price === 0;
-                    const hasInsufficientStock = (item as any).hasInsufficientStock;
-                    const availableStock = (item as any).stock ?? null;
+                    const availableStock = getAvailableCartStock(item as any);
+                    const availabilityMessage = getCartAvailabilityMessage(item.quantity, availableStock);
+                    const isOutOfStock = (item as any).isOutOfStock || availabilityMessage === "out-of-stock" || item.price === 0;
+                    const hasInsufficientStock = (item as any).hasInsufficientStock || availabilityMessage === "insufficient-stock";
 
                     return (
                       <motion.div
@@ -316,6 +352,9 @@ const CartPage = () => {
                             ₹{item.price.toFixed(2)} each
                           </p>
                         )}
+                        {!isOutOfStock && !hasInsufficientStock && availableStock !== null && (
+                          <p className="text-xs mt-1 text-gray-500">{availableStock} available</p>
+                        )}
                         <div className="flex items-center space-x-2 mt-2">
                           <span className="text-xs text-gray-500">Seller:</span>
                           <span className="text-xs font-medium text-blue-600">
@@ -353,7 +392,7 @@ const CartPage = () => {
                               onClick={() =>
                                 handleQuantityChange(item.id, item.quantity + 1)
                               }
-                              disabled={isUpdating === item.id}
+                              disabled={isUpdating === item.id || !canIncreaseCartQuantity(item.quantity, availableStock)}
                               className="w-8 h-8 rounded-full border border-gray-300 flex items-center justify-center hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed text-lg font-medium"
                             >
                               +
@@ -427,22 +466,73 @@ const CartPage = () => {
                         {t("cart.subtotal")} ({priceBreakdown.itemCount} {t("cart.items")})
                       </span>
                       <span className="font-medium">
-                        {formatPrice(priceBreakdown.subtotal)}
+                        {hasCurrentDeliveryQuote && deliveryQuote
+                          ? formatPrice(deliveryQuote.subtotalBeforeTax)
+                          : formatPrice(priceBreakdown.subtotal)}
                       </span>
                     </div>
 
                     <div className="flex justify-between text-sm">
                       <span className="text-gray-600">{t("product.off")}</span>
                       <span className="font-medium text-green-600">
-                        - {formatPrice(priceBreakdown.discount)}
+                        - {formatPrice(hasCurrentDeliveryQuote && deliveryQuote ? deliveryQuote.discount : priceBreakdown.discount)}
                       </span>
                     </div>
+
+                    <div className="flex justify-between text-sm">
+                      <span className="text-gray-600">{t("checkout.delivery")}</span>
+                      <span className="font-medium">
+                        {!userAddress
+                          ? "Add address at checkout"
+                          : isFetchingDeliveryQuote
+                            ? "Calculating..."
+                            : hasDeliveryQuoteError
+                              ? "Quote unavailable"
+                              : !deliveryQuote
+                                ? "Quote unavailable"
+                              : deliveryQuote.isFreeDelivery
+                                ? "FREE"
+                                : formatPrice(deliveryQuote.finalFee)}
+                      </span>
+                    </div>
+                    {deliveryAddressId && !hasCurrentDeliveryQuote && (
+                      <div className="text-right text-xs text-amber-800" role="status">
+                        {isFetchingDeliveryQuote ? (
+                          "Getting delivery quote…"
+                        ) : (
+                          <>
+                            Delivery quote unavailable.{" "}
+                            <button
+                              type="button"
+                              className="underline font-medium"
+                              onClick={() => void refetchDeliveryQuote()}
+                            >
+                              Retry
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                    {deliveryQuote && hasCurrentDeliveryQuote && (
+                      <p className="text-xs text-gray-500 text-right">
+                        {deliveryQuote.distanceKm.toFixed(1)} km by road
+                      </p>
+                    )}
+                    {hasCurrentDeliveryQuote && deliveryQuote && deliveryQuote.qualifyingSubtotal < deliveryQuote.freeDeliveryThreshold && (
+                      <p className="text-xs text-gray-500 text-right" role="status">
+                        Add {formatPrice(deliveryQuote.freeDeliveryThreshold - deliveryQuote.qualifyingSubtotal)} in qualifying products for free delivery.
+                      </p>
+                    )}
 
 
                     <div className="border-t border-gray-200 pt-3">
                       <div className="flex justify-between text-lg font-semibold">
                         <span>{t("cart.total")}</span>
-                        <span>{formatPrice(priceBreakdown.total)}</span>
+                        <span>
+                          {hasCurrentDeliveryQuote
+                            ? formatPrice(deliveryQuote!.grandTotal)
+                            : "Available after delivery quote"}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -491,7 +581,11 @@ const CartPage = () => {
                   <div className="mt-4">
                     {(() => {
                       const hasStockIssues = cart.items.some(
-                        (item: any) => item.isOutOfStock || item.hasInsufficientStock || item.price === 0
+                        (item: any) => {
+                          const available = getAvailableCartStock(item);
+                          const availabilityMessage = getCartAvailabilityMessage(item.quantity, available);
+                          return item.isOutOfStock || item.hasInsufficientStock || availabilityMessage !== null || item.price === 0;
+                        }
                       );
                       if (!userAddress) {
                         return (

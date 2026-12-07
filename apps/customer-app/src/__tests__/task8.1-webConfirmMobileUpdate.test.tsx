@@ -59,10 +59,11 @@ describe('Task 8.1: Web Confirm → Mobile Updates Instantly', () => {
   describe('Web Admin Confirm Action → Mobile Update', () => {
     it('should update mobile order status within 1 second when web admin confirms', () => {
       const mockCallback = jest.fn();
+      let listener: (event: any) => void = () => { throw new Error('No socket listener registered'); };
       
       // Setup mock subscription for order status changes
       (socketClient.subscribeToOrderStatusChanges as jest.Mock).mockImplementation((callback) => {
-        mockCallback.mockImplementation(callback);
+        listener = callback;
         return jest.fn(); // unsubscribe function
       });
 
@@ -83,7 +84,7 @@ describe('Task 8.1: Web Confirm → Mobile Updates Instantly', () => {
       const startTime = performance.now();
 
       // Web admin confirms order → socket event fired
-      mockCallback(webConfirmEvent);
+      listener(webConfirmEvent);
 
       const processingTime = performance.now() - startTime;
 
@@ -135,9 +136,10 @@ describe('Task 8.1: Web Confirm → Mobile Updates Instantly', () => {
 
     it('should meet 1-second update requirement for web → mobile sync', () => {
       const mockCallback = jest.fn();
+      let listener: (event: any) => void = () => { throw new Error('No socket listener registered'); };
       
       (socketClient.subscribeToOrderStatusChanges as jest.Mock).mockImplementation((callback) => {
-        mockCallback.mockImplementation(callback);
+        listener = callback;
         return jest.fn();
       });
 
@@ -152,7 +154,7 @@ describe('Task 8.1: Web Confirm → Mobile Updates Instantly', () => {
       
       // 3. Socket event fired to mobile (simulated)
       setTimeout(() => {
-        mockCallback({
+        listener({
           orderId: 'test-order-id',
           from: 'CREATED',
           to: 'CONFIRMED',
@@ -258,9 +260,10 @@ describe('Task 8.1: Web Confirm → Mobile Updates Instantly', () => {
 
     it('should handle malformed socket event data gracefully', () => {
       const mockCallback = jest.fn();
+      let listener: (event: any) => void = () => { throw new Error('No socket listener registered'); };
       
       (socketClient.subscribeToOrderStatusChanges as jest.Mock).mockImplementation((callback) => {
-        mockCallback.mockImplementation(callback);
+        listener = callback;
         return jest.fn();
       });
 
@@ -278,7 +281,7 @@ describe('Task 8.1: Web Confirm → Mobile Updates Instantly', () => {
 
       malformedEvents.forEach((eventData) => {
         expect(() => {
-          mockCallback(eventData);
+          listener(eventData);
         }).not.toThrow();
       });
 
@@ -289,9 +292,10 @@ describe('Task 8.1: Web Confirm → Mobile Updates Instantly', () => {
   describe('Performance Requirements', () => {
     it('should process web admin confirm events within performance bounds', () => {
       const mockCallback = jest.fn();
+      let listener: (event: any) => void = () => { throw new Error('No socket listener registered'); };
       
       (socketClient.subscribeToOrderStatusChanges as jest.Mock).mockImplementation((callback) => {
-        mockCallback.mockImplementation(callback);
+        listener = callback;
         return jest.fn();
       });
 
@@ -301,7 +305,7 @@ describe('Task 8.1: Web Confirm → Mobile Updates Instantly', () => {
       
       // Process multiple rapid confirm events
       for (let i = 0; i < 10; i++) {
-        mockCallback({
+        listener({
           orderId: `order-${i}`,
           from: 'CREATED',
           to: 'CONFIRMED',

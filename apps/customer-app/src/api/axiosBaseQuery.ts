@@ -77,16 +77,6 @@ export const axiosBaseQuery = (
 
         const fullUrl = baseUrl + url;
 
-        // Debug logging
-        console.log("🌐 API REQUEST:", {
-          baseUrl,
-          url,
-          fullUrl,
-          method,
-          attempt: attempt + 1,
-          time: Date.now()
-        });
-
         const mergedHeaders: AxiosRequestConfig['headers'] = {
           ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
           ...(headers || {}),
@@ -111,7 +101,6 @@ export const axiosBaseQuery = (
         if (attempt > 0) {
           logEvent('api_retry_success', {
             method: String(method).toUpperCase(),
-            url,
             attempts: attempt + 1,
           });
         }
@@ -129,7 +118,6 @@ export const axiosBaseQuery = (
           const delay = BASE_DELAY_MS * Math.pow(2, attempt); // 1s, 2s, 4s
           logEvent('api_retry_attempt', {
             method: String(method).toUpperCase(),
-            url,
             attempt: attempt + 1,
             status: errorStatus ?? 0,
             delayMs: delay,
@@ -141,20 +129,17 @@ export const axiosBaseQuery = (
         // Cannot retry or exhausted retries — return error
         logEvent('api_error', {
           method: String(method).toUpperCase(),
-          url,
           status: errorStatus ?? 503,
           attempts: attempt + 1,
           retried: attempt > 0,
         });
 
-        console.error("❌ API REQUEST FAILED:", {
-          baseUrl,
-          url,
-          fullUrl: baseUrl + url,
-          method,
+        // Axios errors can contain request config and sensitive values. Keep the
+        // diagnostic limited to non-sensitive transport metadata.
+        console.error('[API] Request failed', {
+          method: String(method).toUpperCase(),
           status: errorStatus ?? 503,
-          message: err.message,
-          code: (err as any).code,
+          code: err.code,
           attempts: attempt + 1,
         });
 
@@ -162,7 +147,7 @@ export const axiosBaseQuery = (
         if (process.env.EXPO_PUBLIC_SENTRY_DSN && !__DEV__) {
           Sentry.addBreadcrumb({
             category: 'api',
-            message: `API failed: ${String(method).toUpperCase()} ${url}`,
+            message: `API failed: ${String(method).toUpperCase()}`,
             level: 'error',
             data: { status: errorStatus ?? 503, attempts: attempt + 1 },
           });

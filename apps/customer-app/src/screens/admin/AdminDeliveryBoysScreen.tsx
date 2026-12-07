@@ -8,6 +8,7 @@ import {
   RefreshControl,
   TextInput,
   Alert,
+  Linking,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { Colors } from '../../constants/colors';
@@ -131,6 +132,17 @@ const AdminDeliveryBoysScreen: React.FC = () => {
     } catch (err: any) {
       console.error('Verify KYC error:', err);
       Alert.alert('Error', err.data?.error || 'Failed to verify KYC');
+    }
+  };
+
+  const openKycDocument = async (url: string, docType: string) => {
+    try {
+      if (!/^https:\/\//i.test(String(url || '').trim())) {
+        throw new Error('KYC document URL must use HTTPS');
+      }
+      await Linking.openURL(url);
+    } catch {
+      Alert.alert('Document unavailable', `Could not open the ${docType.replace(/_/g, ' ')} document.`);
     }
   };
 
@@ -325,6 +337,26 @@ const AdminDeliveryBoysScreen: React.FC = () => {
                     </Text>
                   </View>
 
+                  {kyc?.documents?.length ? (
+                    <View style={styles.documentsBlock}>
+                      <Text style={styles.documentHeading}>Submitted documents</Text>
+                      {kyc.documents.map((doc, index) => (
+                        <TouchableOpacity
+                          key={`${doc.docType}-${index}`}
+                          accessibilityRole="link"
+                          accessibilityLabel={`Open ${doc.docType.replace(/_/g, ' ')} document`}
+                          style={styles.documentLink}
+                          onPress={() => void openKycDocument(doc.url, doc.docType)}
+                          activeOpacity={0.8}
+                        >
+                          <Text style={styles.documentLinkText} numberOfLines={1}>
+                            {doc.docType.replace(/_/g, ' ')} · View document
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  ) : null}
+
                   <Text style={styles.joined}>Joined: {formatDate(item.user.createdAt)}</Text>
 
                   {kycStatus === 'PENDING' ? (
@@ -444,6 +476,10 @@ const styles = StyleSheet.create({
   k: { fontSize: 12, color: Colors.textSecondary, fontWeight: '700' },
   v: { flex: 1, textAlign: 'right', fontSize: 12, color: Colors.textPrimary, fontWeight: '900' },
   joined: { marginTop: 10, fontSize: 11, color: Colors.textMuted, fontWeight: '700' },
+  documentsBlock: { marginTop: 10, padding: 10, borderRadius: 10, backgroundColor: '#F8FAFC' },
+  documentHeading: { fontSize: 12, color: Colors.textSecondary, fontWeight: '800', marginBottom: 4 },
+  documentLink: { minHeight: 40, justifyContent: 'center', paddingVertical: 6 },
+  documentLinkText: { fontSize: 13, color: Colors.primary, fontWeight: '800', textDecorationLine: 'underline' },
   actionsRow: { flexDirection: 'row', marginTop: 12 },
   actionBtn: { flex: 1, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   btnGreen: { backgroundColor: '#16a34a' },

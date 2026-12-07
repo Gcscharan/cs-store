@@ -66,7 +66,8 @@ const AdminDeliveryBoysPage: React.FC = () => {
   const { t } = useLanguage();
   const [deliveryBoys, setDeliveryBoys] = useState<DeliveryBoy[]>([]);
   const [filteredBoys, setFilteredBoys] = useState<DeliveryBoy[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedBoy, setSelectedBoy] = useState<DeliveryBoy | null>(null);
@@ -89,6 +90,7 @@ const AdminDeliveryBoysPage: React.FC = () => {
   const fetchDeliveryBoys = async () => {
     try {
       setIsLoading(true);
+      setLoadError(null);
 
       if (!tokens?.accessToken) {
         throw new Error("No authentication token available");
@@ -110,8 +112,9 @@ const AdminDeliveryBoysPage: React.FC = () => {
       const list = Array.isArray(data.deliveryBoys) ? data.deliveryBoys : [];
       setDeliveryBoys(list.filter((b: any) => b && b.user && b.user._id));
     } catch (error: any) {
-      console.error("Error fetching delivery boys:", error);
-      toast.error(error.message || "Failed to load delivery partners");
+      const message = error instanceof Error ? error.message : "Failed to load delivery partners";
+      setLoadError(message);
+      toast.error(message);
     } finally {
       setIsLoading(false);
     }
@@ -399,6 +402,18 @@ const AdminDeliveryBoysPage: React.FC = () => {
           <div className="text-center py-12">
             <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
             <p className="text-gray-600">{t("admin.loadingPartners")}</p>
+          </div>
+        ) : loadError ? (
+          <div role="alert" className="bg-white rounded-lg border border-red-200 p-8 text-center">
+            <AlertTriangle className="h-10 w-10 text-red-500 mx-auto mb-3" />
+            <p className="text-red-800 mb-4">{loadError}</p>
+            <button
+              type="button"
+              onClick={() => void fetchDeliveryBoys()}
+              className="px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700"
+            >
+              Retry
+            </button>
           </div>
         ) : filteredBoys.length === 0 ? (
           <div className="bg-white rounded-lg shadow p-12 text-center">

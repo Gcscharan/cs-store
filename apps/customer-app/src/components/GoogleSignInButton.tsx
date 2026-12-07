@@ -29,7 +29,6 @@ const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({ onOnboardingReq
     try {
       setLoading(true);
       console.log('[GoogleSignIn] Starting sign-in flow...');
-      console.log('[GoogleSignIn] BASE_URL:', BASE_URL);
 
       // Check if device has Google Play Services
       const hasPlayServices = await GoogleSignin.hasPlayServices();
@@ -37,7 +36,6 @@ const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({ onOnboardingReq
 
       // Sign in and get user info
       const userInfo = await GoogleSignin.signIn();
-      console.log('[GoogleSignIn] User info:', JSON.stringify(userInfo, null, 2));
       
       const idToken = userInfo.data?.idToken;
 
@@ -47,7 +45,6 @@ const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({ onOnboardingReq
       }
 
       console.log('[GoogleSignIn] Got ID token, sending to backend...');
-      console.log('[GoogleSignIn] Endpoint:', `${BASE_URL}/auth/google-mobile`);
 
       // Send ID token to our backend
       const response = await fetch(`${BASE_URL}/auth/google-mobile`, {
@@ -58,7 +55,6 @@ const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({ onOnboardingReq
 
       const data = await response.json();
       console.log('[GoogleSignIn] Backend response status:', response.status);
-      console.log('[GoogleSignIn] Backend response:', JSON.stringify(data, null, 2));
 
       if (!response.ok) {
         throw new Error(data?.error || data?.message || 'Google sign-in failed');
@@ -98,7 +94,7 @@ const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({ onOnboardingReq
       dispatch(setStatus('ACTIVE'));
 
     } catch (error: any) {
-      console.log('[GoogleSignIn] Error:', error);
+      console.warn('[GoogleSignIn] Sign-in failed', error instanceof Error ? error.name : 'UnknownError');
 
       if (error.code === statusCodes.SIGN_IN_CANCELLED) {
         // User cancelled - don't show error

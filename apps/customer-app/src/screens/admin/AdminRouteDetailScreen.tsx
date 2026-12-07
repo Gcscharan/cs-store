@@ -3,7 +3,7 @@ import { View, Text, TouchableOpacity, ScrollView, StyleSheet, ActivityIndicator
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Colors } from '../../constants/colors';
 import { logEvent } from '../../utils/analytics';
-import { useGetAdminRoutesQuery, AdminRoute } from '../../api/settingsApi';
+import { useGetAdminRouteDetailQuery } from '../../api/settingsApi';
 import { ErrorState } from '../../components/common/ErrorState';
 
 const STATUS_COLORS: Record<string, { bg: string; text: string }> = {
@@ -15,11 +15,11 @@ const STATUS_COLORS: Record<string, { bg: string; text: string }> = {
 
 export default function AdminRouteDetailScreen({ route, navigation }: any) {
   const routeId = route?.params?.routeId || '';
-  const { data, isLoading, error, refetch } = useGetAdminRoutesQuery();
+  const { data, isLoading, error, refetch } = useGetAdminRouteDetailQuery(routeId, { skip: !routeId });
 
   useEffect(() => { logEvent('screen_view', { screen: 'AdminRouteDetail', routeId }); }, []);
 
-  const r: AdminRoute | undefined = data?.routes?.find((r: AdminRoute) => r.routeId === routeId);
+  const r = data?.route;
 
   if (isLoading) return <SafeAreaView style={s.container}><View style={s.center}><ActivityIndicator size="large" color={Colors.primary} /></View></SafeAreaView>;
   if (error) return <SafeAreaView style={s.container}><ErrorState message="Failed to load route" onRetry={refetch} screenName="AdminRouteDetail" /></SafeAreaView>;
@@ -52,11 +52,11 @@ export default function AdminRouteDetailScreen({ route, navigation }: any) {
         {/* Stats */}
         <View style={s.statsRow}>
           {[
-            { icon: '📦', label: 'Total Orders', value: `${r.totalOrders}` },
-            { icon: '📏', label: 'Distance', value: `${(r.totalDistanceKm || 0).toFixed(1)} km` },
-            { icon: '⏱', label: 'ETA', value: `${Math.round(r.estimatedTimeMin || 0)} min` },
-            { icon: '✅', label: 'Delivered', value: `${r.deliveredCount || 0}` },
-            { icon: '❌', label: 'Failed', value: `${r.failedCount || 0}` },
+            { icon: '📦', label: 'Total Orders', value: `${r.counts.total}` },
+            { icon: '✅', label: 'Delivered', value: `${r.counts.delivered}` },
+            { icon: '❌', label: 'Failed', value: `${r.counts.failed}` },
+            { icon: '⌛', label: 'Pending', value: `${r.counts.pending}` },
+            { icon: '📈', label: 'Progress', value: `${r.progressPct}%` },
           ].map((stat, i) => (
             <View key={i} style={[s.statCard, { marginRight: 8, marginBottom: 8 }]}>
               <Text style={s.statIcon}>{stat.icon}</Text>
@@ -70,30 +70,31 @@ export default function AdminRouteDetailScreen({ route, navigation }: any) {
         <View style={s.card}>
           <Text style={s.sectionTitle}>🚚 Assignment</Text>
           <Text style={s.assignText}>
-            {r.deliveryBoyId ? `Assigned to: ${r.deliveryBoyId.slice(0, 12)}…` : 'Not yet assigned'}
+            {r.deliveryBoy ? `Assigned to: ${r.deliveryBoy.name || r.deliveryBoy.id}` : 'Not yet assigned'}
           </Text>
-          <Text style={s.vehicleText}>Vehicle: {r.vehicleType || 'N/A'}</Text>
+          {r.deliveryBoy?.phone ? <Text style={s.vehicleText}>Phone: {r.deliveryBoy.phone}</Text> : null}
         </View>
 
         {/* Delivery Sequence */}
         <View style={s.card}>
           <Text style={s.sectionTitle}>🗺️ Delivery Sequence</Text>
-          {(r.routePath || []).filter(x => x.toUpperCase() !== 'WAREHOUSE').map((id, i) => (
+          {(data?.orders || []).map((order, i) => (
             <View key={i} style={s.seqRow}>
-              <View style={s.seqNum}><Text style={s.seqNumText}>{i + 1}</Text></View>
-              <Text style={s.seqId}>{id.slice(0, 20)}…</Text>
+              <View style={s.seqNum}><Text style={s.seqNumText}>{order.sequence ?? i + 1}</Text></View>
+              <Text style={s.seqId}>{order.orderId.slice(0, 20)}… · {order.status}</Text>
             </View>
           ))}
-          {(!r.routePath?.length) && <Text style={s.noData}>No sequence</Text>}
+          {(!data?.orders?.length) && <Text style={s.noData}>No sequence</Text>}
         </View>
 
         {/* Order IDs */}
         <View style={s.card}>
-          <Text style={s.sectionTitle}>📦 Order IDs ({r.orderIds?.length || 0})</Text>
-          {(r.orderIds || []).map((id, i) => (
-            <Text key={i} style={s.orderId}>• {id}</Text>
+          <Text style={s.sectionTitle}>📍 Mapped stops ({data?.checkpoints?.length || 0})</Text>
+          {(data?.checkpoints || []).map((point, i) => (
+            <Text key={point.orderId} style={s.orderId}>• Stop {point.sequence ?? i + 1}: {point.lat.toFixed(5)}, {point.lng.toFixed(5)}</Text>
           ))}
-          {(!r.orderIds?.length) && <Text style={s.noData}>No orders</Text>}
+          {data?.orders?.some((order) => order.invalidLocation) ? <Text style={s.noData}>Some stops have no valid coordinates.</Text> : null}
+          {(!data?.checkpoints?.length) && <Text style={s.noData}>No mapped stops</Text>}
         </View>
 
         <View style={{ height: 40 }} />

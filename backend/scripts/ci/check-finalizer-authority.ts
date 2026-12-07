@@ -40,6 +40,7 @@ function walkTsFiles(rootDir: string): string[] {
         name === "coverage" ||
         name === ".git" ||
         name === "tests" ||
+        name === "__tests__" ||
         name === "scripts"
       )
         continue;

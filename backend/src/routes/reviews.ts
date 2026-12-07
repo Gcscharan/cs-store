@@ -286,7 +286,7 @@ router.get(
 
       const review = await reviewService.getReviewById(reviewId);
 
-      if (!review) {
+      if (!review || review.productId !== req.params.productId) {
         return res.status(404).json({
           error: {
             code: 'REVIEW_NOT_FOUND',

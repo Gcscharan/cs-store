@@ -48,7 +48,9 @@ export const profileApi = baseApi.injectEndpoints({
 
     updateProfile: builder.mutation<ProfileUpdateResponse, UpdateProfilePayload>({
       query: (body) => ({
-        url: '/user/profile',
+        // `/user/profile` currently persists name/phone/email only. The auth
+        // profile endpoint also persists avatar and returns the canonical safe user.
+        url: '/auth/complete-profile',
         method: 'PUT',
         body,
       }),

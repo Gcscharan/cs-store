@@ -4,8 +4,18 @@ import AddAddressScreen from '../AddAddressScreen';
 import { indiaLocations } from './testData/indiaLocations';
 import * as Location from 'expo-location';
 
+jest.mock('react-native/Libraries/Alert/Alert', () => ({
+  alert: jest.fn(),
+  default: { alert: jest.fn() },
+}));
+
 // Mock dependencies
-jest.mock('expo-location');
+jest.mock('expo-location', () => ({
+  requestForegroundPermissionsAsync: jest.fn(),
+  getCurrentPositionAsync: jest.fn(),
+  reverseGeocodeAsync: jest.fn(),
+  Accuracy: { Balanced: 3 },
+}));
 jest.mock('@react-navigation/native', () => ({
   useNavigation: () => ({ navigate: jest.fn(), goBack: jest.fn() }),
   useRoute: () => ({ params: {} }),
@@ -14,7 +24,9 @@ jest.mock('@react-navigation/native', () => ({
 jest.mock('../../../api/addressesApi', () => ({
   useAddAddressMutation: () => [jest.fn(), { isLoading: false }],
   useUpdateAddressMutation: () => [jest.fn(), { isLoading: false }],
-  useLazyCheckPincodeQuery: () => [jest.fn()],
+  useLazyCheckPincodeQuery: () => [jest.fn(() => ({
+    unwrap: async () => ({ deliverable: true, state: 'TestState', cities: ['TestCity'] }),
+  }))],
   useGetAddressesQuery: () => ({ data: { addresses: [], defaultAddressId: null } }),
 }));
 
@@ -32,6 +44,7 @@ describe('🌍 Location Stress Test (1000 Locations)', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    (Location.requestForegroundPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'granted', granted: true, canAskAgain: true });
   });
 
   test.each(sampleLocations)(
@@ -91,7 +104,8 @@ describe('🌍 Location Stress Test (1000 Locations)', () => {
            // to the form fields.
         }
       });
-    }
+    },
+    15000,
   );
 
   test('TC-STRESS-ERRORS: Handle Failure Variants (Low Accuracy & No Address)', async () => {

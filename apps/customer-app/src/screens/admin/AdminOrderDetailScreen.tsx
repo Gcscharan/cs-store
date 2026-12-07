@@ -82,7 +82,6 @@ const AdminOrderDetailScreen: React.FC = () => {
   const route = useRoute<any>();
   const { orderId } = (route.params || {}) as RouteParams;
 
-  console.log('🔍 AdminOrderDetailScreen - orderId:', orderId);
 
   // PRIMARY: Fetch from admin orders list (same as web app)
   const { data: adminOrdersData, isFetching: adminFetching, error: adminError } = useGetAdminOrdersQuery(undefined);
@@ -131,17 +130,6 @@ const AdminOrderDetailScreen: React.FC = () => {
   React.useEffect(() => {
     const finalOrder = order;
     if (finalOrder) {
-      console.log('📦 Order data loaded:', {
-        orderId: finalOrder._id,
-        orderNumber: finalOrder.orderNumber,
-        status: finalOrder.orderStatus || finalOrder.status,
-        hasItems: !!finalOrder.items?.length,
-        itemsCount: finalOrder.items?.length || 0,
-        hasCustomer: !!finalOrder.userId,
-        customerName: typeof finalOrder.userId === 'object' ? finalOrder.userId?.name : 'Not populated',
-        hasAddress: !!finalOrder.address,
-        addressLine: finalOrder.address?.addressLine || 'No address',
-      });
       setLocalOrder(finalOrder);
     } else {
       console.log('⚠️ No order data available yet');
@@ -210,18 +198,6 @@ const AdminOrderDetailScreen: React.FC = () => {
   const customer = (displayOrder as any)?.userId && typeof (displayOrder as any).userId === 'object' ? (displayOrder as any).userId : (displayOrder as any)?.user;
   const address = (displayOrder as any)?.address;
 
-  console.log('📍 Address data:', {
-    hasAddress: !!address,
-    addressLine: address?.addressLine,
-    city: address?.city,
-    state: address?.state,
-    pincode: address?.pincode,
-    label: address?.label,
-    name: address?.name,
-    phone: address?.phone,
-    landmark: address?.landmark,
-  });
-
   const partner =
     displayOrder?.deliveryPartner ||
     ((displayOrder as any)?.deliveryBoyId && typeof (displayOrder as any).deliveryBoyId === 'object'
@@ -231,16 +207,6 @@ const AdminOrderDetailScreen: React.FC = () => {
           vehicleType: (displayOrder as any).deliveryBoyId?.vehicleType, // Direct field, not nested
         }
       : null);
-
-  console.log('🚚 Delivery partner data:', {
-    hasPartner: !!partner,
-    partnerName: partner?.name,
-    partnerPhone: partner?.phone,
-    vehicleType: partner?.vehicleType,
-    deliveryBoyId: (displayOrder as any)?.deliveryBoyId,
-    deliveryBoyIdType: typeof (displayOrder as any)?.deliveryBoyId,
-    rawVehicleType: (displayOrder as any)?.deliveryBoyId?.vehicleType,
-  });
 
   const onCall = async (phone?: string) => {
     if (!phone) return;
@@ -419,8 +385,8 @@ const AdminOrderDetailScreen: React.FC = () => {
                 </TouchableOpacity>
               )}
               
-              {/* Cancel button - show for CREATED and CONFIRMED statuses */}
-              {(status === 'CREATED' || status === 'CONFIRMED' || status === 'PENDING') && (
+              {/* These are the statuses the backend currently allows admins to cancel. */}
+              {['CREATED', 'CONFIRMED', 'PACKED'].includes(status) && (
                 <TouchableOpacity
                   style={[styles.actionBtn, styles.btnRed]}
                   onPress={() => setShowCancelModal(true)}

@@ -8,7 +8,7 @@ export interface ICartRepository {
   save(cart: any): Promise<any>;
   updateOne(userId: string, updateData: any): Promise<any>;
   findByUserIdWithPopulate(userId: string): Promise<any>;
-  atomicAddToCart(userId: string, productId: string, name: string, price: number, image: string, quantity: number): Promise<any>;
+  atomicAddToCart(userId: string, productId: string, name: string, price: number, image: string, quantity: number, availableStock?: number): Promise<any>;
   atomicUpdateCartItem(userId: string, productId: string, quantity: number): Promise<any>;
   atomicRemoveFromCart(userId: string, productId: string): Promise<any>;
   atomicClearCart(userId: string): Promise<any>;
@@ -45,13 +45,38 @@ export class CartRepository implements ICartRepository {
     );
   }
 
-  async atomicAddToCart(userId: string, productId: string, name: string, price: number, image: string, quantity: number): Promise<any> {
+  async atomicAddToCart(userId: string, productId: string, name: string, price: number, image: string, quantity: number, availableStock?: number): Promise<any> {
     // Convert productId to ObjectId for consistent comparison
     const productObjectId = new ObjectId(productId);
-    
-    return await Cart.findOneAndUpdate(
-      { userId },
-      [
+
+    // Cart quantities are advisory and do not reserve inventory. This guard
+    // prevents concurrent adds to the same user's cart from exceeding the
+    // availability snapshot checked by CartService. Order creation remains the
+    // authoritative inventory reservation boundary.
+    const enforceAvailability = Number.isFinite(availableStock);
+    if (enforceAvailability && (availableStock as number) < quantity) return null;
+    const filter: any = { userId };
+    if (enforceAvailability) {
+      const matchingItems = {
+        $filter: {
+          input: { $ifNull: ["$items", []] },
+          as: "item",
+          cond: { $eq: ["$$item.productId", productObjectId] },
+        },
+      };
+      filter.$expr = {
+        $lte: [
+          {
+            $add: [
+              { $sum: { $map: { input: matchingItems, as: "item", in: "$$item.quantity" } } },
+              quantity,
+            ],
+          },
+          availableStock,
+        ],
+      };
+    }
+    const pipeline = [
         {
           $set: {
             items: {
@@ -81,7 +106,12 @@ export class CartRepository implements ICartRepository {
                         then: {
                           $mergeObjects: [
                             '$$item',
-                            { quantity: { $add: ['$$item.quantity', quantity] } }
+                            {
+                              name,
+                              price,
+                              image,
+                              quantity: { $add: ['$$item.quantity', quantity] },
+                            }
                           ]
                         },
                         else: '$$item'
@@ -127,9 +157,36 @@ export class CartRepository implements ICartRepository {
             },
           }
         }
-      ],
-      { new: true, upsert: true }
-    );
+      ];
+
+    if (enforceAvailability) {
+      // MongoDB disallows $expr in an upsert predicate. Ensure the per-user
+      // document exists first, then perform the guarded non-upsert mutation.
+      try {
+        await Cart.findOneAndUpdate(
+          { userId },
+          { $setOnInsert: { items: [], total: 0, itemCount: 0 } },
+          { new: true, upsert: true },
+        );
+      } catch (error: any) {
+        // Two simultaneous first adds can race while creating the empty cart.
+        // The unique userId index elects one creator; both then run the same
+        // conditional update against the resulting cart.
+        if (error?.code !== 11000 && error?.code !== 11001) throw error;
+        const winner = await Cart.findOne({ userId });
+        if (!winner) throw error;
+      }
+      return await Cart.findOneAndUpdate(filter, pipeline, { new: true, upsert: false });
+    }
+
+    try {
+      return await Cart.findOneAndUpdate(filter, pipeline, { new: true, upsert: true });
+    } catch (error: any) {
+      // Concurrent first adds can both observe a missing cart. The unique
+      // userId index lets only one upsert win; apply the losing add to it.
+      if (error?.code !== 11000 && error?.code !== 11001) throw error;
+      return await Cart.findOneAndUpdate(filter, pipeline, { new: true, upsert: false });
+    }
   }
 
   async atomicUpdateCartItem(userId: string, productId: string, quantity: number): Promise<any> {
@@ -181,7 +238,7 @@ export class CartRepository implements ICartRepository {
 
     // Update quantity for an existing item using an aggregation pipeline
     return await Cart.findOneAndUpdate(
-      { userId },
+      { userId, "items.productId": productObjectId },
       [
         {
           $set: {

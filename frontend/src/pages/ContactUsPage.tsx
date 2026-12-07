@@ -17,8 +17,6 @@ const ContactUsPage: React.FC = () => {
     useCreateSupportRequestMutation();
 
   const [form, setForm] = useState({
-    name: "",
-    email: "",
     subject: "",
     message: "",
   });
@@ -47,24 +45,15 @@ const ContactUsPage: React.FC = () => {
       return;
     }
 
-    const contextLines = [
-      form.name.trim() ? `Name: ${form.name.trim()}` : "",
-      form.email.trim() ? `Email: ${form.email.trim()}` : "",
-    ].filter(Boolean);
-    const fullMessage = contextLines.length
-      ? `${message}\n\n---\n${contextLines.join("\n")}`
-      : message;
-
     try {
       await createSupportRequest({
         category: "general",
         subject: form.subject.trim() || undefined,
-        message: fullMessage,
+        message,
       }).unwrap();
-      success("Message sent", "We'll get back to you soon.");
-      setForm({ name: "", email: "", subject: "", message: "" });
+      success("Request submitted", "Your support request has been recorded.");
+      setForm({ subject: "", message: "" });
     } catch (err: any) {
-      console.error("Contact form submit failed:", err);
       if (err?.status === 401) {
         navigate("/login");
       } else {
@@ -173,34 +162,6 @@ const ContactUsPage: React.FC = () => {
               </h3>
 
               <form className="space-y-4" onSubmit={handleSubmit}>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
-                    {t("legal.fullName")}
-                  </label>
-                  <input
-                    type="text"
-                    name="name"
-                    value={form.name}
-                    onChange={handleChange}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
-                    placeholder={t("legal.enterFullName")}
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
-                    {t("legal.email")}
-                  </label>
-                  <input
-                    type="email"
-                    name="email"
-                    value={form.email}
-                    onChange={handleChange}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
-                    placeholder={t("legal.enterEmail")}
-                  />
-                </div>
-
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
                     {t("legal.subject")}

@@ -7,16 +7,6 @@ const maskMongoURI = (uri: string): string => {
   return uri.replace(/\/\/([^:]+):([^@]+)@/, "//$1:***@");
 };
 
- const getDriverUrlSafe = (): string => {
-   try {
-     const anyConn = mongoose.connection as any;
-     const url = anyConn?.client?.s?.url;
-     return typeof url === "string" && url.trim() ? url : "unavailable";
-   } catch {
-     return "unavailable";
-   }
- };
-
 export const connectDB = async (): Promise<void> => {
   try {
     // CRITICAL: Only use MONGODB_URI from environment - no fallbacks
@@ -51,7 +41,6 @@ export const connectDB = async (): Promise<void> => {
     logger.info(`🏠 Host: ${mongoose.connection.host}`);
     logger.info("[DB][Runtime] Host:", mongoose.connection.host);
     logger.info("[DB][Runtime] Database Name:", mongoose.connection.name);
-    logger.info("[DB][Runtime] Driver URL:", getDriverUrlSafe());
     logger.info("[DB][Runtime] process.env.MONGODB_URI:", process.env.MONGODB_URI ? "<set>" : "<unset>");
     logger.info("[DB][Runtime] Connection String (masked):", maskMongoURI(String(process.env.MONGODB_URI || "")));
     logger.info("");

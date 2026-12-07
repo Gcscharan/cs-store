@@ -1,5 +1,5 @@
 import express from "express";
-import { authenticateToken } from "../../../middleware/auth";
+import { authenticateToken, requireRole } from "../../../middleware/auth";
 import { deprecatedRoute } from "../../../middleware/deprecatedRoute";
 import {
   createOrder,
@@ -28,13 +28,15 @@ router.post("/create-order", authenticateToken, createOrder);
 router.post("/verify", authenticateToken, verifyPayment);
 
 // Get payment details
-router.get("/details/:payment_id", authenticateToken, getPaymentDetails);
+// Payment identifiers are gateway credentials for reading transaction data; do not
+// expose arbitrary Razorpay payment lookups to any signed-in customer.
+router.get("/details/:payment_id", authenticateToken, requireRole(["admin"]), getPaymentDetails);
 
 // Get all payments for admin panel
-router.get("/", authenticateToken, getAllPayments);
+router.get("/", authenticateToken, requireRole(["admin"]), getAllPayments);
 
 // Get payment statistics for admin dashboard
-router.get("/stats/overview", authenticateToken, getPaymentStats);
+router.get("/stats/overview", authenticateToken, requireRole(["admin"]), getPaymentStats);
 
 // Payment callback (for webhooks)
 router.post("/callback", verifyRazorpayWebhook, paymentCallback);

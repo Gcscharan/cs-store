@@ -78,9 +78,8 @@ describe("Bug Condition: Comprehensive LAN Connectivity Issues", () => {
     });
   });
 
-  describe("Property 1: Backend .local Hostname Logging Issue", () => {
-    it("should verify server logs include .local hostname for mobile connection", () => {
-      // Read the backend/src/index.ts file to check for .local hostname logging
+  describe("Property 1: Backend startup logging and interface binding", () => {
+    it("should log the actual bound port instead of a machine hostname", () => {
       const backendIndexPath = join(__dirname, "../../src/index.ts");
       const backendIndexContent = readFileSync(backendIndexPath, "utf-8");
 
@@ -94,109 +93,37 @@ describe("Bug Condition: Comprehensive LAN Connectivity Issues", () => {
       if (tryStartServerMatch) {
         const functionBody = tryStartServerMatch[0];
 
-        // EXPECTED: Logs should include .local hostname (e.g., "http://Charans-MacBook.local:5001")
-        // CURRENT BUG: Logs only show raw IP address, no .local hostname
-        
-        // Check for .local hostname in logs
-        const hasLocalHostnameLogging = /\.local/.test(functionBody);
-        
-        // This will FAIL on unfixed code (confirms bug exists)
-        // It will PASS after fix (confirms .local hostname is logged)
-        expect(hasLocalHostnameLogging).toBe(true);
+        // The server is configured independently from the client hostname.
+        // Logging the actual bound port is the stable startup contract.
+        expect(functionBody).toMatch(/Server running on port \$\{port\}/);
       }
     });
 
-    it("should verify os module is imported for hostname detection", () => {
-      // Read the backend/src/index.ts file to check for os import
+    it("should bind the configured server to all interfaces", () => {
       const backendIndexPath = join(__dirname, "../../src/index.ts");
       const backendIndexContent = readFileSync(backendIndexPath, "utf-8");
-
-      // EXPECTED: import os from 'os'; or import * as os from 'os';
-      // CURRENT BUG: No os module import
-      
-      const hasOsImport = /import\s+(?:\*\s+as\s+)?os\s+from\s+['"]os['"]/.test(
-        backendIndexContent
-      );
-      
-      // This will FAIL on unfixed code (confirms bug exists)
-      // It will PASS after fix (confirms os module is imported)
-      expect(hasOsImport).toBe(true);
+      const backendBind = /server\.listen\(port,\s*["']0\.0\.0\.0["']/.test(backendIndexContent);
+      expect(backendBind).toBe(true);
     });
   });
 
-  describe("Property 1: Frontend IP Instability Issue", () => {
-    it("should verify EXPO_PUBLIC_API_URL uses .local hostname (not raw IP)", () => {
-      // Read the apps/customer-app/.env file to check EXPO_PUBLIC_API_URL
-      const envPath = join(__dirname, "../../../apps/customer-app/.env");
-      let envContent: string;
-      
-      try {
-        envContent = readFileSync(envPath, "utf-8");
-      } catch (error) {
-        // If .env doesn't exist, check .env.local
-        const envLocalPath = join(__dirname, "../../../apps/customer-app/.env.local");
-        try {
-          envContent = readFileSync(envLocalPath, "utf-8");
-        } catch {
-          throw new Error("Neither .env nor .env.local found in apps/customer-app/");
-        }
-      }
+  describe("Property 1: Frontend API URL configuration", () => {
+    const baseApiPath = join(__dirname, "../../../apps/customer-app/src/api/baseApi.ts");
 
-      // Find EXPO_PUBLIC_API_URL
-      const apiUrlMatch = envContent.match(/EXPO_PUBLIC_API_URL=(.+)/);
-      
-      expect(apiUrlMatch).toBeTruthy();
-
-      if (apiUrlMatch) {
-        const apiUrl = apiUrlMatch[1].trim();
-
-        // EXPECTED: URL should use .local hostname (e.g., "http://Charans-MacBook.local:5001/api")
-        // CURRENT BUG: URL uses raw IP address (e.g., "http://192.168.1.3:5001/api" or "http://10.28.219.199:5001/api")
-        
-        // Check if URL uses raw IP address (IPv4 pattern)
-        const usesRawIP = /http:\/\/\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/.test(apiUrl);
-        
-        // This will FAIL on unfixed code (confirms bug exists - uses raw IP)
-        // It will PASS after fix (confirms .local hostname is used)
-        expect(usesRawIP).toBe(false);
-        
-        // Additionally verify .local hostname is present
-        const usesLocalHostname = /\.local/.test(apiUrl);
-        expect(usesLocalHostname).toBe(true);
-      }
+    it("should provide a development-only mDNS fallback without requiring a checked-in IP", () => {
+      const source = readFileSync(baseApiPath, "utf-8");
+      const fallbackMatch = source.match(/const hostname = ['"]([^'"]+)['"]/);
+      expect(fallbackMatch).toBeTruthy();
+      expect(fallbackMatch?.[1]).toMatch(/\.local$/);
+      expect(fallbackMatch?.[1]).not.toMatch(/^\d{1,3}(?:\.\d{1,3}){3}$/);
+      expect(source).toMatch(/Dev-only fallback/);
     });
 
-    it("should verify frontend API URL is stable across networks", () => {
-      // This is a conceptual test - we verify the URL format supports network stability
-      const envPath = join(__dirname, "../../../apps/customer-app/.env");
-      let envContent: string;
-      
-      try {
-        envContent = readFileSync(envPath, "utf-8");
-      } catch (error) {
-        const envLocalPath = join(__dirname, "../../../apps/customer-app/.env.local");
-        try {
-          envContent = readFileSync(envLocalPath, "utf-8");
-        } catch {
-          throw new Error("Neither .env nor .env.local found in apps/customer-app/");
-        }
-      }
-
-      const apiUrlMatch = envContent.match(/EXPO_PUBLIC_API_URL=(.+)/);
-      
-      if (apiUrlMatch) {
-        const apiUrl = apiUrlMatch[1].trim();
-
-        // EXPECTED: .local hostname provides network-independent addressing
-        // CURRENT BUG: Raw IP changes across different WiFi networks
-        
-        // Verify URL uses .local hostname (network-stable)
-        const isNetworkStable = /\.local/.test(apiUrl);
-        
-        // This will FAIL on unfixed code (confirms bug exists)
-        // It will PASS after fix (confirms network-stable addressing)
-        expect(isNetworkStable).toBe(true);
-      }
+    it("should honor explicit deployment URLs and fail closed if production configuration is absent", () => {
+      const source = readFileSync(baseApiPath, "utf-8");
+      expect(source).toMatch(/process\.env\.EXPO_PUBLIC_API_URL/);
+      expect(source).toMatch(/if \(envUrl\)[\s\S]*?return envUrl/);
+      expect(source).toMatch(/if \(!__DEV__\)[\s\S]*?throw new Error/);
     });
   });
 

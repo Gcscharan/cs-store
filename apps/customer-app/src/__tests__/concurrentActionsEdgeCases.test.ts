@@ -31,7 +31,7 @@ const makeOrder = (overrides: Partial<OrderLike> = {}): OrderLike => ({
   _id: 'order-001',
   orderNumber: 'ORD-001',
   status: 'CREATED',
-  orderStatus: 'CREATED',
+
   allowedActions: ['CONFIRM'],
   totalAmount: 500,
   items: [{ productId: { name: 'Product A' }, qty: 2, price: 250 }],
@@ -218,7 +218,8 @@ describe('Task 8.5 — Socket reconnection during actions', () => {
   it('events received after reconnection update state correctly', () => {
     const handler = jest.fn();
     (socketClient.subscribeToOrderStatusChanges as jest.Mock).mockImplementation(cb => {
-      handler.mockImplementation(cb);
+      // Capture the subscriber without making the mock call itself.
+      handler.mockImplementation((event) => cb === handler ? undefined : cb(event));
       return jest.fn();
     });
 
@@ -436,5 +437,19 @@ describe('Task 8.5 — Cross-platform state consistency', () => {
 
     expect(canPack).toBe(false); // backend says no → mobile shows nothing
     expect(wouldPackByStatus).toBe(true); // old logic would wrongly enable it
+  });
+});
+
+describe('Authoritative action availability', () => {
+  it('preserves an explicit empty backend action list for a confirmed order', () => {
+    const restricted = makeOrder({ status: 'CONFIRMED', allowedActions: [] });
+    expect(createOrderListUpdater(restricted)([makeOrder()])[0].allowedActions).toEqual([]);
+    expect(updateSingleOrderState(makeOrder(), restricted)?.allowedActions).toEqual([]);
+  });
+
+  it('derives actions only when an older payload omits them', () => {
+    const legacy = makeOrder({ status: 'CONFIRMED', allowedActions: undefined });
+    expect(createOrderListUpdater(legacy)([makeOrder()])[0].allowedActions).toEqual(['PACK', 'CANCEL']);
+    expect(updateSingleOrderState(makeOrder(), legacy)?.allowedActions).toEqual(['PACK', 'CANCEL']);
   });
 });

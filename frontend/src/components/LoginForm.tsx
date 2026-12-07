@@ -52,7 +52,6 @@ const LoginForm: React.FC = () => {
 
   const checkDeliverySelfie = async (accessToken: string) => {
     try {
-      console.log("🔍 Checking delivery selfie status...");
       const response = await fetch(toApiUrl("/delivery/selfie-url"), {
         headers: {
           Authorization: `Bearer ${accessToken}`,
@@ -63,20 +62,18 @@ const LoginForm: React.FC = () => {
         const data = await response.json();
         if (data.selfieUrl) {
           // Selfie exists, go to dashboard
-          console.log("🔍 Selfie verified, redirecting to /delivery/dashboard");
           window.location.href = "/delivery/dashboard";
         } else {
           // No selfie, go to selfie verification
-          console.log("⚠️ No selfie found, redirecting to /delivery-selfie");
           window.location.href = "/delivery-selfie";
         }
       } else {
         // Error checking selfie, go to selfie verification
-        console.warn("⚠️ Error checking selfie status, redirecting to /delivery-selfie");
+        console.warn("Delivery selfie status check failed", { status: response.status });
         window.location.href = "/delivery-selfie";
       }
-    } catch (error) {
-      console.error("❌ Error checking selfie:", error);
+    } catch {
+      console.error("Delivery selfie status check failed");
       // Error checking selfie, go to selfie verification
       window.location.href = "/delivery-selfie";
     }
@@ -123,10 +120,6 @@ const LoginForm: React.FC = () => {
     setIsLoading(true);
     try {
       const inputType = detectInputType(formData.emailOrPhone);
-      console.log("🔍 Sending OTP request:", {
-        inputType,
-        emailOrPhone: formData.emailOrPhone,
-      });
 
       // Build explicit payload
       const payload: any = {};
@@ -137,8 +130,6 @@ const LoginForm: React.FC = () => {
         payload.email = formData.emailOrPhone;
       }
 
-      console.log("🔍 OTP send request payload:", payload);
-
       const response = await fetch(toApiUrl("/auth/send-otp"), {
         method: "POST",
         headers: {
@@ -147,9 +138,8 @@ const LoginForm: React.FC = () => {
         body: JSON.stringify(payload),
       });
 
-      console.log("🔍 OTP send response status:", response.status);
+      console.info("OTP send response", { status: response.status });
       const data = await response.json();
-      console.log("🔍 OTP send response body:", data);
 
       if (response.ok) {
         setOtpSent(true);
@@ -165,8 +155,8 @@ const LoginForm: React.FC = () => {
           setErrors({ general: data.error || data.details || t("auth.errors.failedToSendOTP") });
         }
       }
-    } catch (error) {
-      console.error("🔍 OTP send error:", error);
+    } catch {
+      console.error("OTP send request failed");
       setErrors({ general: t("auth.errors.networkError") });
     } finally {
       setIsLoading(false);
@@ -185,11 +175,6 @@ const LoginForm: React.FC = () => {
     setIsLoading(true);
     try {
       const inputType = detectInputType(formData.emailOrPhone);
-      console.log("🔍 Verifying OTP request:", {
-        inputType,
-        emailOrPhone: formData.emailOrPhone,
-        otp: formData.otp,
-      });
 
       const payload: any = {};
       if (inputType === "phone") {
@@ -211,21 +196,23 @@ const LoginForm: React.FC = () => {
       });
 
       const data = await response.json();
-      console.log("🔍 OTP verify response:", { status: response.status, data });
+      console.info("OTP verification response", { status: response.status });
 
       if (response.ok) {
-        console.log("🔍 Login successful, user data:", data.user);
-        console.log("🔍 Auth tokens:", {
-          accessToken: data.accessToken ? "Present" : "Missing",
-          refreshToken: data.refreshToken ? "Present" : "Missing",
-        });
+        const user = data?.user ?? data?.data?.user;
+        if (!user || typeof user !== "object") {
+          setErrors({ general: "Sign-in succeeded, but the server did not return a user profile. Please try again." });
+          return;
+        }
 
         // Prevent overwriting tokens with undefined
-        if (data.accessToken) {
-          dispatch(setUser(data.user));
+        const accessToken = data.accessToken ?? data.tokens?.accessToken;
+        const refreshToken = data.refreshToken ?? data.tokens?.refreshToken;
+        if (accessToken) {
+          dispatch(setUser(user));
           dispatch(setTokens({
-            accessToken: data.accessToken,
-            refreshToken: data.refreshToken,
+            accessToken,
+            refreshToken,
           }));
 
           // Stabilize auth state BEFORE redirect so AuthGate doesn't bounce.
@@ -237,19 +224,13 @@ const LoginForm: React.FC = () => {
           return;
         }
 
-        console.log("🔍 Auth state updated, redirecting...");
-        console.log("🔍 User role:", data.user.role, "isAdmin:", data.user.isAdmin);
-
         // Redirect based on user role
-        if (data.user.isAdmin) {
-          console.log("🔍 Redirecting admin to /admin");
+        if (user.isAdmin) {
           window.location.href = "/admin";
-        } else if (data.user.role === "delivery") {
-          console.log("🔍 Redirecting delivery user to /delivery/dashboard");
+        } else if (user.role === "delivery") {
           // Check if delivery boy has selfie uploaded
-          checkDeliverySelfie(data.accessToken);
+          checkDeliverySelfie(accessToken);
         } else {
-          console.log("🔍 Redirecting customer to homepage");
           window.location.href = "/";
         }
       } else {
@@ -275,17 +256,27 @@ const LoginForm: React.FC = () => {
   };
 
   const handleOAuthSuccess = (data: any) => {
-    dispatch(setUser(data.user));
+    const user = data?.user ?? data?.data?.user;
+    if (!user || typeof user !== "object") {
+      setErrors({ general: "Sign-in succeeded, but the server did not return a user profile. Please try again." });
+      return;
+    }
+    const accessToken = data?.accessToken ?? data?.tokens?.accessToken;
+    if (!accessToken) {
+      setErrors({ general: t("auth.errors.noAccessToken") });
+      return;
+    }
+    dispatch(setUser(user));
     dispatch(setTokens({
-      accessToken: data.accessToken,
-      refreshToken: data.refreshToken,
+      accessToken,
+      refreshToken: data.refreshToken ?? data.tokens?.refreshToken,
     }));
     // Redirect based on user role
-    if (data.user.isAdmin) {
+    if (user.isAdmin) {
       window.location.href = "/admin";
-    } else if (data.user.role === "delivery") {
+    } else if (user.role === "delivery") {
       // Check if delivery boy has selfie uploaded
-      checkDeliverySelfie(data.accessToken);
+      checkDeliverySelfie(accessToken);
     } else {
       window.location.href = "/";
     }

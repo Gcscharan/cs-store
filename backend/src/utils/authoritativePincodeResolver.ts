@@ -15,37 +15,28 @@ export interface ResolvedPincodeAuthoritative {
 export async function resolvePincodeAuthoritatively(
   pincode: string
 ): Promise<ResolvedPincodeAuthoritative | null> {
-  console.info(`[resolvePincodeAuthoritatively] Resolving pincode: ${pincode}`);
+  console.info("[resolvePincodeAuthoritatively] Resolving pincode");
   
   const resolved = await resolvePincodeDetails(pincode);
   
   if (!resolved) {
-    logger.warn(`[resolvePincodeAuthoritatively] Pincode not found: ${pincode}`);
+    logger.warn("[resolvePincodeAuthoritatively] Pincode was not found");
     return null;
   }
 
   if (!resolved.state || !resolved.postal_district) {
-    logger.warn(`[resolvePincodeAuthoritatively] Missing state/district for pincode: ${pincode}`, {
-      state: resolved.state,
-      postal_district: resolved.postal_district,
-    });
+    logger.warn("[resolvePincodeAuthoritatively] Pincode record is missing state or postal district");
     return null;
   }
 
   const admin_district = applyDistrictOverride(resolved.state, resolved.postal_district);
   
   if (!admin_district) {
-    logger.warn(`[resolvePincodeAuthoritatively] No admin district for pincode: ${pincode}`, {
-      state: resolved.state,
-      postal_district: resolved.postal_district,
-    });
+    logger.warn("[resolvePincodeAuthoritatively] Pincode record has no administrative district");
     return null;
   }
 
-  console.info(`[resolvePincodeAuthoritatively] Successfully resolved pincode: ${pincode}`, {
-    state: resolved.state,
-    postal_district: resolved.postal_district,
-    admin_district,
+  console.info("[resolvePincodeAuthoritatively] Pincode resolved", {
     citiesCount: resolved.cities.length,
   });
 

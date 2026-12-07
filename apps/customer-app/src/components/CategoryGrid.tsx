@@ -97,11 +97,11 @@ const CategoryCard = memo(({ item, onSelect }: { item: CategoryItem; onSelect: (
         styles.imageContainer,
         item.isTextTile && { backgroundColor: item.tileBg || '#F0F9FF', borderColor: Colors.border },
       ]}>
-        {item.isTextTile ? (
-          <TextTileContent item={item} />
+        {item.isTextTile || !item.image ? (
+          <TextTileContent item={item.isTextTile ? item : { ...item, tileText: item.name.slice(0, 1) }} />
         ) : (
           <Image
-            source={item.image!}
+            source={item.image}
             style={styles.image}
             resizeMode="contain"
           />

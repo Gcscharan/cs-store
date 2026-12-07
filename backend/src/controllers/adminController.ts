@@ -8,7 +8,6 @@ import { Product } from "../models/Product";
 import { DeliveryBoy } from "../models/DeliveryBoy";
 import { Route as PersistedRoute } from "../models/Route";
 import { liveLocationStore } from "../services/liveLocationStore";
-import { createObjectCsvWriter } from "csv-writer";
 import { invalidateCache } from "../middleware/cache";
 import { orderStateService } from "../domains/orders/services/orderStateService";
 import { OrderStatus } from "../domains/orders/enums/OrderStatus";
@@ -18,31 +17,25 @@ import {
   VehicleInput,
   PREVIEW_CAPACITY,
   PREVIEW_MAX_DISTANCE_KM,
+  PREVIEW_CLUSTER_DRIVING_DISTANCE_KM,
 } from "../services/cvrpRouteAssignmentService";
+import { GoogleRoutesUnavailableError } from "../utils/distanceCalculator";
 import { getGstReport } from "../domains/finance/services/gstReportService";
 import { v2 as cloudinary } from "cloudinary";
+import { parseProductStock, updateProductWithStockGuard } from "../domains/catalog/services/productStockUpdate";
+import { escapeRegex } from "../utils/regex";
+import { IdentityRepository } from "../postgres/identityRepository";
+import { resolveAnalyticsDateRange } from "../domains/analytics/analyticsDateRange";
 
 export const getStats = async (req: Request, res: Response) => {
   try {
     const { period = "month", from, to } = req.query;
-
-    // Calculate date range
     const now = new Date();
-    let startDate: Date;
-    let endDate: Date = now;
-
-    if (from && to) {
-      startDate = new Date(from as string);
-      endDate = new Date(to as string);
-    } else if (period === "day") {
-      startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    } else if (period === "week") {
-      startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    } else if (period === "month") {
-      startDate = new Date(now.getFullYear(), now.getMonth(), 1);
-    } else {
-      startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+    const range = resolveAnalyticsDateRange(period, from, to, now);
+    if (!range.ok) {
+      return res.status(400).json({ error: "Invalid analytics date range" });
     }
+    const { period: resolvedPeriod, startDate, endDate } = range.value;
 
     const dateMatch = { createdAt: { $gte: startDate, $lte: endDate } };
     const paidMatch = { ...dateMatch, paymentStatus: "PAID" };
@@ -56,6 +49,7 @@ export const getStats = async (req: Request, res: Response) => {
       deliveryStats,
       driverPerformance,
       userStats,
+      totalProducts,
       topProducts,
       recentOrders,
     ] = await Promise.all([
@@ -65,7 +59,7 @@ export const getStats = async (req: Request, res: Response) => {
         {
           $group: {
             _id: {
-              $dateToString: { format: "%Y-%m-%d", date: "$createdAt" },
+              $dateToString: { format: "%Y-%m-%d", date: "$createdAt", timezone: "UTC" },
             },
             totalSales: { $sum: "$totalAmount" },
             orderCount: { $sum: 1 },
@@ -81,7 +75,7 @@ export const getStats = async (req: Request, res: Response) => {
         {
           $group: {
             _id: {
-              $dateToString: { format: "%Y-%m", date: "$createdAt" },
+              $dateToString: { format: "%Y-%m", date: "$createdAt", timezone: "UTC" },
             },
             totalSales: { $sum: "$totalAmount" },
             orderCount: { $sum: 1 },
@@ -155,13 +149,23 @@ export const getStats = async (req: Request, res: Response) => {
         },
       ]),
 
+      // Use the same sellability contract as the customer catalog. This is a
+      // catalog count, not the number of products appearing in the top-10 list.
+      Product.countDocuments({
+        deletedAt: null,
+        isSellable: { $ne: false },
+        isActive: { $ne: false },
+        status: { $ne: "draft" },
+      }),
+
       // Top products by sales
       Order.aggregate([
         { $match: paidMatch },
         { $unwind: "$items" },
         {
           $group: {
-            _id: "$items.name",
+            _id: "$items.productId",
+            name: { $first: "$items.name" },
             totalQuantity: { $sum: "$items.qty" },
             totalRevenue: { $sum: { $multiply: ["$items.price", "$items.qty"] } },
           },
@@ -180,6 +184,24 @@ export const getStats = async (req: Request, res: Response) => {
         .lean(),
     ]);
 
+    const totalRevenue = salesData.reduce((sum: number, row: any) => sum + Number(row.totalSales || 0), 0);
+    const paidOrderCount = salesData.reduce((sum: number, row: any) => sum + Number(row.orderCount || 0), 0);
+    const totalOrders = ordersByStatus.reduce((sum: number, row: any) => sum + Number(row.count || 0), 0);
+    const totalUsers = userStats.reduce((sum: number, row: any) => sum + Number(row.count || 0), 0);
+    const deliveredOrders = ordersByStatus.reduce((sum: number, row: any) =>
+      sum + (String(row._id || "").toUpperCase() === "DELIVERED" ? Number(row.count || 0) : 0), 0);
+    const normalizedRecentOrders = recentOrders.map((order: any) => ({
+      ...order,
+      id: String(order._id),
+      customerName: order.userId?.name || order.userId?.phone || "Unknown",
+    }));
+    const normalizedTopProducts = topProducts.map((product: any) => ({
+      ...product,
+      name: product.name || "Unknown",
+      sales: Number(product.totalQuantity || 0),
+      revenue: Number(product.totalRevenue || 0),
+    }));
+
     res.json({
       salesData,
       monthlySales,
@@ -188,9 +210,22 @@ export const getStats = async (req: Request, res: Response) => {
       deliveryStats: deliveryStats[0] || {},
       driverPerformance,
       userStats,
-      topProducts,
-      recentOrders,
-      period,
+      topProducts: normalizedTopProducts,
+      recentOrders: normalizedRecentOrders,
+      // Additive client aliases derived from the aggregates above. `totalRevenue`
+      // and AOV intentionally retain the existing PAID-order definition.
+      totalRevenue,
+      totalOrders,
+      totalUsers,
+      totalProducts,
+      avgOrderValue: paidOrderCount > 0 ? totalRevenue / paidOrderCount : 0,
+      deliveredOrders,
+      monthlyRevenue: monthlySales.map((row: any) => ({
+        month: row._id,
+        revenue: Number(row.totalSales || 0),
+        orders: Number(row.orderCount || 0),
+      })),
+      period: resolvedPeriod,
       startDate,
       endDate,
     });
@@ -639,10 +674,37 @@ export const getUsers = async (req: Request, res: Response) => {
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
     const skip = (page - 1) * limit;
 
-    // Role filter
-    const roleFilter = req.query.role;
+    // Filters are allowlisted and search is a bounded literal match. The admin
+    // page uses this endpoint for server-side pagination, so searching only the
+    // currently loaded page would silently hide older customers.
+    const roleFilter = typeof req.query.role === "string" ? req.query.role : undefined;
+    const statusFilter = typeof req.query.status === "string" ? req.query.status : undefined;
+    if (req.query.role !== undefined && (!roleFilter || !["customer", "admin", "delivery"].includes(roleFilter))) {
+      return res.status(400).json({ error: "Invalid role filter" });
+    }
+    if (req.query.status !== undefined && (!statusFilter || !["pending", "active", "suspended"].includes(statusFilter))) {
+      return res.status(400).json({ error: "Invalid status filter" });
+    }
+
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+    if (req.query.search !== undefined && typeof req.query.search !== "string") {
+      return res.status(400).json({ error: "Invalid search filter" });
+    }
+    if (search.length > 100) {
+      return res.status(400).json({ error: "Search must be 100 characters or fewer" });
+    }
+
     const query: any = {};
     if (roleFilter) query.role = roleFilter;
+    if (statusFilter) query.status = statusFilter;
+    if (search) {
+      const literalSearch = new RegExp(escapeRegex(search), "i");
+      query.$or = [
+        { name: literalSearch },
+        { email: literalSearch },
+        { phone: literalSearch },
+      ];
+    }
 
     const [users, total] = await Promise.all([
       User.find(query)
@@ -1005,8 +1067,18 @@ export const approveDeliveryBoy = async (
       return res.status(400).json({ error: "User is not a delivery partner" });
     }
 
-    user.status = "active";
-    await user.save();
+    const identityRepository = new IdentityRepository();
+    const identity = await identityRepository.findById(String(user._id));
+    if (!identity) {
+      return res.status(503).json({
+        error: "Delivery identity is unavailable in the authentication store",
+        code: "DELIVERY_IDENTITY_UNAVAILABLE",
+        retryable: true,
+      });
+    }
+    if (identity.role !== "delivery") {
+      return res.status(409).json({ error: "Authentication identity is not a delivery partner" });
+    }
 
     const deliveryBoy =
       (await DeliveryBoy.findOne({ userId: user._id })) ||
@@ -1016,12 +1088,97 @@ export const approveDeliveryBoy = async (
       return res.status(404).json({ error: "DeliveryBoy profile not found" });
     }
 
-    deliveryBoy.isActive = true;
-    deliveryBoy.availability = "available";
-    if (!deliveryBoy.userId) {
-      deliveryBoy.userId = user._id;
+    const previousDeliveryState = {
+      isActive: deliveryBoy.isActive,
+      availability: deliveryBoy.availability,
+      userId: deliveryBoy.userId,
+    };
+    const previousMongoUserStatus = user.status;
+    try {
+      deliveryBoy.isActive = true;
+      deliveryBoy.availability = "available";
+      if (!deliveryBoy.userId) {
+        deliveryBoy.userId = user._id;
+      }
+      await deliveryBoy.save();
+      user.status = "active";
+      await user.save();
+    } catch (mongoError) {
+      let rollbackFailed = false;
+      try {
+        user.status = previousMongoUserStatus;
+        await user.save();
+        deliveryBoy.isActive = previousDeliveryState.isActive;
+        deliveryBoy.availability = previousDeliveryState.availability;
+        deliveryBoy.userId = previousDeliveryState.userId;
+        await deliveryBoy.save();
+      } catch (rollbackError) {
+        rollbackFailed = true;
+        logger.error("Delivery approval Mongo compensation failed", {
+          userId: String(user._id),
+          error: rollbackError instanceof Error ? rollbackError.message : "unknown",
+        });
+      }
+      logger.error("Delivery profile activation failed", {
+        userId: String(user._id),
+        error: mongoError instanceof Error ? mongoError.message : "unknown",
+        rollbackFailed,
+      });
+      return res.status(503).json({
+        error: rollbackFailed
+          ? "Delivery profile activation is incomplete. Retry approval."
+          : "Delivery profile storage is unavailable. Approval was not completed; retry it.",
+        code: rollbackFailed ? "DELIVERY_APPROVAL_PARTIAL" : "DELIVERY_PROFILE_STORE_UNAVAILABLE",
+        retryable: true,
+      });
     }
-    await deliveryBoy.save();
+
+    // Authentication middleware treats PostgreSQL as canonical. Reconcile it
+    // after the Mongo profile exists; compensate the Mongo writes if PostgreSQL
+    // is unavailable so the route reports a retryable failure, never false success.
+    try {
+      const activatedIdentity = await identityRepository.update(String(user._id), { status: "active" });
+      if (!activatedIdentity) throw new Error("Delivery identity disappeared during approval");
+    } catch (identityError) {
+      let rollbackFailed = false;
+      // IdentityRepository.update may have committed the UPDATE before a later
+      // read failed. Restore the prior canonical status as part of compensation.
+      try {
+        await identityRepository.update(String(user._id), { status: identity.status });
+      } catch (identityRollbackError) {
+        rollbackFailed = true;
+        logger.error("Canonical delivery identity rollback failed", {
+          userId: String(user._id),
+          error: identityRollbackError instanceof Error ? identityRollbackError.message : "unknown",
+        });
+      }
+      try {
+        user.status = previousMongoUserStatus;
+        await user.save();
+        deliveryBoy.isActive = previousDeliveryState.isActive;
+        deliveryBoy.availability = previousDeliveryState.availability;
+        deliveryBoy.userId = previousDeliveryState.userId;
+        await deliveryBoy.save();
+      } catch (rollbackError) {
+        rollbackFailed = true;
+        logger.error("Delivery approval compensation failed", {
+          userId: String(user._id),
+          error: rollbackError instanceof Error ? rollbackError.message : "unknown",
+        });
+      }
+      logger.error("Canonical delivery identity activation failed", {
+        userId: String(user._id),
+        error: identityError instanceof Error ? identityError.message : "unknown",
+        rollbackFailed,
+      });
+      return res.status(503).json({
+        error: rollbackFailed
+          ? "Delivery approval is incomplete across identity stores. Retry approval."
+          : "Authentication service is unavailable. Delivery approval was not completed; retry it.",
+        code: rollbackFailed ? "DELIVERY_APPROVAL_PARTIAL" : "IDENTITY_STORE_UNAVAILABLE",
+        retryable: true,
+      });
+    }
 
     return res.json({
       success: true,
@@ -1121,109 +1278,69 @@ export const suspendDeliveryBoy = async (
 export const exportOrders = async (req: Request, res: Response) => {
   try {
     const { from, to, format = "csv" } = req.query;
-
-    const query: any = {};
-    if (from && to) {
-      query.createdAt = {
-        $gte: new Date(from as string),
-        $lte: new Date(to as string),
-      };
+    if (format !== "csv" && format !== "labels") {
+      return res.status(400).json({ error: "Unsupported export format" });
     }
 
-    const orders = await Order.find(query)
+    let dateRange: { startDate: Date; endDate: Date } | undefined;
+    if (from !== undefined || to !== undefined) {
+      const range = resolveAnalyticsDateRange("month", from, to);
+      if (!range.ok) {
+        return res.status(400).json({ error: "Invalid export date range" });
+      }
+      dateRange = range.value;
+    }
+
+    const query: Record<string, unknown> = {};
+    if (dateRange) {
+      query.createdAt = { $gte: dateRange.startDate, $lte: dateRange.endDate };
+    }
+
+    const cursor = Order.find(query)
       .populate("userId", "name phone")
       .populate("deliveryBoyId", "name phone")
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .cursor();
 
-    if (format === "labels") {
-      // Generate order labels for printing
-      const labelsData = orders.map((order) => ({
-        orderId: order._id.toString().slice(-6),
-        customerName: (order.userId as any)?.name || "N/A",
-        customerPhone: (order.userId as any)?.phone || "N/A",
-        address: `${order.address.addressLine}, ${order.address.city}, ${order.address.pincode}`,
-        items: order.items
-          .map((item) => `${item.name} (Qty: ${item.qty})`)
-          .join(", "),
-        totalAmount: order.totalAmount,
-        orderStatus: order.orderStatus,
-        deliveryBoy: (order.deliveryBoyId as any)?.name || "Not Assigned",
-        createdAt: order.createdAt.toLocaleDateString(),
-      }));
+    const labelExport = format === "labels";
+    const headers = labelExport
+      ? ["Order #", "Customer", "Phone", "Delivery Address", "Items", "Amount", "Status", "Driver", "Date"]
+      : ["Order ID", "Customer Name", "Customer Phone", "Delivery Boy", "Driver Phone", "Total Amount", "Order Status", "Payment Status", "Delivery Address", "Items", "Items Count", "Created At", "Updated At"];
+    const csvCell = (value: unknown) => {
+      const stringValue = value == null ? "" : String(value);
+      return `"${stringValue.replace(/"/g, '""')}"`;
+    };
+    const writeCsvLine = async (values: unknown[]) => {
+      if (!res.write(`${values.map(csvCell).join(",")}\r\n`)) {
+        await new Promise<void>((resolve) => res.once("drain", resolve));
+      }
+    };
 
-      res.setHeader("Content-Type", "text/csv");
-      res.setHeader(
-        "Content-Disposition",
-        `attachment; filename="order-labels-${from || "all"}-${
-          to || "all"
-        }.csv"`
-      );
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    const filename = labelExport ? "order-labels" : "orders";
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}-${from || "all"}-${to || "all"}.csv"`);
+    await writeCsvLine(headers);
 
-      const csvWriter = createObjectCsvWriter({
-        path: "/tmp/order-labels.csv",
-        header: [
-          { id: "orderId", title: "Order #" },
-          { id: "customerName", title: "Customer" },
-          { id: "customerPhone", title: "Phone" },
-          { id: "address", title: "Delivery Address" },
-          { id: "items", title: "Items" },
-          { id: "totalAmount", title: "Amount" },
-          { id: "orderStatus", title: "Status" },
-          { id: "deliveryBoy", title: "Driver" },
-          { id: "createdAt", title: "Date" },
-        ],
-      });
-
-      await csvWriter.writeRecords(labelsData);
-      res.download("/tmp/order-labels.csv");
-    } else {
-      // Standard CSV export with detailed information
-      const csvData = orders.map((order) => ({
-        orderId: order._id,
-        customerName: (order.userId as any)?.name || "N/A",
-        customerPhone: (order.userId as any)?.phone || "N/A",
-        deliveryBoy: (order.deliveryBoyId as any)?.name || "Not Assigned",
-        deliveryBoyPhone: (order.deliveryBoyId as any)?.phone || "N/A",
-        totalAmount: order.totalAmount,
-        orderStatus: order.orderStatus,
-        paymentStatus: order.paymentStatus,
-        address: `${order.address.addressLine}, ${order.address.city}, ${order.address.pincode}`,
-        items: order.items
-          .map((item) => `${item.name} (₹${item.price} x ${item.qty})`)
-          .join("; "),
-        itemsCount: order.items.length,
-        createdAt: order.createdAt.toISOString(),
-        updatedAt: order.updatedAt.toISOString(),
-      }));
-
-      res.setHeader("Content-Type", "text/csv");
-      res.setHeader(
-        "Content-Disposition",
-        `attachment; filename="orders-${from || "all"}-${to || "all"}.csv"`
-      );
-
-      const csvWriter = createObjectCsvWriter({
-        path: "/tmp/orders.csv",
-        header: [
-          { id: "orderId", title: "Order ID" },
-          { id: "customerName", title: "Customer Name" },
-          { id: "customerPhone", title: "Customer Phone" },
-          { id: "deliveryBoy", title: "Delivery Boy" },
-          { id: "deliveryBoyPhone", title: "Driver Phone" },
-          { id: "totalAmount", title: "Total Amount" },
-          { id: "orderStatus", title: "Order Status" },
-          { id: "paymentStatus", title: "Payment Status" },
-          { id: "address", title: "Delivery Address" },
-          { id: "items", title: "Items" },
-          { id: "itemsCount", title: "Items Count" },
-          { id: "createdAt", title: "Created At" },
-          { id: "updatedAt", title: "Updated At" },
-        ],
-      });
-
-      await csvWriter.writeRecords(csvData);
-      res.download("/tmp/orders.csv");
+    for await (const order of cursor) {
+      const user = order.userId as any;
+      const deliveryBoy = order.deliveryBoyId as any;
+      const address = `${order.address.addressLine}, ${order.address.city}, ${order.address.pincode}`;
+      if (labelExport) {
+        await writeCsvLine([
+          order._id.toString().slice(-6), user?.name || "N/A", user?.phone || "N/A", address,
+          order.items.map((item) => `${item.name} (Qty: ${item.qty})`).join(", "),
+          order.totalAmount, order.orderStatus, deliveryBoy?.name || "Not Assigned", order.createdAt.toLocaleDateString(),
+        ]);
+      } else {
+        await writeCsvLine([
+          order._id, user?.name || "N/A", user?.phone || "N/A", deliveryBoy?.name || "Not Assigned",
+          deliveryBoy?.phone || "N/A", order.totalAmount, order.orderStatus, order.paymentStatus, address,
+          order.items.map((item) => `${item.name} (₹${item.price} x ${item.qty})`).join("; "),
+          order.items.length, order.createdAt.toISOString(), order.updatedAt.toISOString(),
+        ]);
+      }
     }
+    res.end();
   } catch (error) {
     logger.error("Export error:", error);
     res.status(500).json({ error: "Failed to export orders" });
@@ -1316,6 +1433,11 @@ export const updateProduct = async (
       });
     }
 
+    const stockUpdate = parseProductStock(stock);
+    if (stockUpdate === undefined) {
+      return res.status(400).json({ error: "Stock must be a finite, non-negative number" });
+    }
+
     const parsedPrice = Number(price);
     const parsedPricePerUnit = pricePerUnit ? Number(pricePerUnit) : parsedPrice;
 
@@ -1330,7 +1452,7 @@ export const updateProduct = async (
       price: parsedPrice,
       pricePerUnit: parsedPricePerUnit,
       category,
-      stock: Number(stock),
+      stock: stockUpdate,
       weight: weight ? Number(weight) : undefined,
       updatedAt: new Date(),
     };
@@ -1343,14 +1465,19 @@ export const updateProduct = async (
     }
 
     // Find and update product
-    const product = await Product.findOneAndUpdate({ _id: id, deletedAt: null }, updateData, {
-      new: true,
-      runValidators: true,
-    });
-
-    if (!product) {
+    const updateResult = await updateProductWithStockGuard(
+      Product,
+      { _id: id, deletedAt: null },
+      updateData,
+      stockUpdate
+    );
+    if (updateResult.kind === "below-reserved") {
+      return res.status(409).json({ error: "Stock cannot be lower than reserved stock" });
+    }
+    if (updateResult.kind === "not-found") {
       return res.status(404).json({ error: "Product not found" });
     }
+    const product = updateResult.product;
 
     await invalidateCache.product(String(id));
 
@@ -1512,7 +1639,7 @@ export const computeRoutes = async (req: Request, res: Response) => {
     const { orderIds, vehicle } = req.body;
 
     // Default vehicle type is AUTO
-    const vehicleInput: VehicleInput = vehicle || { type: "AUTO" };
+    const vehicleInput: VehicleInput = { ...(vehicle || { type: "AUTO" }) };
 
     const isPreview = mode === "preview";
 
@@ -1524,11 +1651,10 @@ export const computeRoutes = async (req: Request, res: Response) => {
     }
 
     if (isPreview) {
-      // Phase 6 fix: Use realistic constraints in preview so clusters look like production.
-      // OLD: capacity=1, maxDistance=1,000,000 → unrealistic giant clusters
-      // NEW: capacity=PREVIEW_CAPACITY (5), maxDistance=35km → realistic preview
+      // Keep preview clusters small enough for a rider to complete as one route.
       (vehicleInput as any).capacity = PREVIEW_CAPACITY;
       (vehicleInput as any).maxDistanceKm = PREVIEW_MAX_DISTANCE_KM;
+      (vehicleInput as any).clusterDrivingDistanceKm = PREVIEW_CLUSTER_DRIVING_DISTANCE_KM;
     }
 
     // Fetch orders - ALWAYS exclude already-assigned orders and orders in active routes
@@ -1563,10 +1689,15 @@ export const computeRoutes = async (req: Request, res: Response) => {
         ],
       }).lean();
     } else {
-      // Fetch all eligible orders - only exclude orders in active routes (ASSIGNED/IN_PROGRESS)
-      // Note: We don't filter by deliveryBoyId here because orders in CREATED routes should be reassignable
+      // Match the assign endpoint's eligibility contract: preview only unassigned
+      // orders that are not already part of an active route. Orders with a rider
+      // attached cannot be assigned again, so showing them in preview is misleading.
       const baseQuery: any = {
         orderStatus: { $in: ["PACKED", "packed"] },
+        $or: [
+          { deliveryBoyId: { $exists: false } },
+          { deliveryBoyId: null },
+        ],
       };
       
       logger.info("[DEBUG] computeRoutes: Fetching orders with query:", JSON.stringify(baseQuery));
@@ -1587,10 +1718,18 @@ export const computeRoutes = async (req: Request, res: Response) => {
         success: true,
         mode: isPreview ? "PREVIEW" : "COMMIT",
         clusters: [],
+        unclusteredOrders: [],
         routes: [],
         vehicleType: (vehicleInput as any).type || "AUTO",
+        clusterRules: {
+          maxOrdersPerCluster: PREVIEW_CAPACITY,
+          maxGoogleRouteDistanceKm: PREVIEW_MAX_DISTANCE_KM,
+          maxCustomerDrivingDistanceKm: PREVIEW_CLUSTER_DRIVING_DISTANCE_KM,
+        },
         metadata: {
           totalOrders: 0,
+          clusteredOrders: 0,
+          unclusteredOrders: 0,
           totalRoutes: 0,
           averageOrdersPerRoute: 0,
           computationTimeMs: 0,
@@ -1598,8 +1737,12 @@ export const computeRoutes = async (req: Request, res: Response) => {
       });
     }
 
-    // Transform orders to CVRP input format
-    const orderInputs: OrderInput[] = orders.map((order: any) => {
+    // Transform orders to CVRP input format. Keep customers with missing or
+    // invalid coordinates visible as unclustered instead of failing the whole
+    // preview because of one bad address.
+    const orderInputs: OrderInput[] = [];
+    const unclusteredOrders: Array<{ orderId: string; reason: string }> = [];
+    for (const order of orders as any[]) {
       const latRaw = order?.address?.lat;
       const lngRaw = order?.address?.lng;
       const isMissing =
@@ -1610,20 +1753,42 @@ export const computeRoutes = async (req: Request, res: Response) => {
         lngRaw === undefined ||
         (typeof lngRaw === "string" && lngRaw.trim() === "");
       if (isMissing) {
-        throw new Error(`Order ${String(order._id)} missing delivery address coordinates`);
+        unclusteredOrders.push({
+          orderId: String(order._id),
+          reason: "Delivery address is missing GPS coordinates",
+        });
+        continue;
       }
 
-      return {
+      const lat = Number(latRaw);
+      const lng = Number(lngRaw);
+      const isInIndia = Number.isFinite(lat) && Number.isFinite(lng) &&
+        lat >= 6 && lat <= 37 && lng >= 68 && lng <= 98 && !(lat === 0 && lng === 0);
+      if (!isInIndia) {
+        unclusteredOrders.push({
+          orderId: String(order._id),
+          reason: "Delivery address coordinates are invalid or outside India",
+        });
+        continue;
+      }
+
+      orderInputs.push({
         orderId: String(order._id),
-        lat: Number(latRaw),
-        lng: Number(lngRaw),
+        lat,
+        lng,
         pincode: order.address.pincode,
         locality: order.address.city || order.address.admin_district,
-      };
-    });
+      });
+    }
 
-    // Compute routes using CVRP service
-    const result = cvrpRouteAssignmentService.computeRoutes(orderInputs, vehicleInput);
+    // Generate proximity-based customer clusters for the preview only.
+    const result = await cvrpRouteAssignmentService.computeCustomerClusters(orderInputs, vehicleInput);
+    for (const orderId of result.unroutableOrderIds || []) {
+      unclusteredOrders.push({
+        orderId,
+        reason: "Google Maps could not find a driving route from the warehouse",
+      });
+    }
 
     const orderSummaryById = new Map<
       string,
@@ -1667,10 +1832,10 @@ export const computeRoutes = async (req: Request, res: Response) => {
       const inRange =
         Number.isFinite(lat) &&
         Number.isFinite(lng) &&
-        lat >= -90 &&
-        lat <= 90 &&
-        lng >= -180 &&
-        lng <= 180;
+        lat >= 6 &&
+        lat <= 37 &&
+        lng >= 68 &&
+        lng <= 98;
       const isZeroZero = lat === 0 && lng === 0;
 
       if (!inRange || isZeroZero) {
@@ -1751,6 +1916,9 @@ export const computeRoutes = async (req: Request, res: Response) => {
         orderCount: r.orderCount,
         distanceKm: r.totalDistanceKm,
         estimatedTimeMin: r.estimatedTimeMin,
+        distanceSource: r.distanceSource,
+        isOutlierRoute: r.isOutlierRoute,
+        outlierReason: r.outlierReason,
         orders: (r.orders || []).map((id) => {
           const orderId = String(id);
           return (
@@ -1769,13 +1937,26 @@ export const computeRoutes = async (req: Request, res: Response) => {
         }),
         routePath: r.routePath,
       })),
+      unclusteredOrders,
       vehicleType: result.vehicleType,
-      metadata: result.metadata,
+      clusterRules: {
+        maxOrdersPerCluster: PREVIEW_CAPACITY,
+        maxGoogleRouteDistanceKm: PREVIEW_MAX_DISTANCE_KM,
+        maxCustomerDrivingDistanceKm: PREVIEW_CLUSTER_DRIVING_DISTANCE_KM,
+      },
+      metadata: {
+        ...result.metadata,
+        eligibleOrders: orders.length,
+        clusteredOrders: (result.routes || []).reduce((sum, route) => sum + route.orderCount, 0),
+        unclusteredOrders: unclusteredOrders.length,
+      },
     });
   } catch (error: any) {
     logger.error("Route computation error:", error);
-    res.status(400).json({
-      error: "Route computation failed",
+    res.status(error instanceof GoogleRoutesUnavailableError ? 503 : 400).json({
+      error: error instanceof GoogleRoutesUnavailableError
+        ? "Google Maps road routing is unavailable"
+        : "Route computation failed",
       message: error.message || "Unknown error occurred",
     });
   }
@@ -1784,14 +1965,23 @@ export const computeRoutes = async (req: Request, res: Response) => {
 export const assignComputedCluster = async (req: Request, res: Response) => {
   try {
     const deliveryBoyId = String((req.body as any)?.deliveryBoyId || "").trim();
-    const orderIds = Array.isArray((req.body as any)?.orderIds) ? (req.body as any).orderIds : [];
-    const routePath = Array.isArray((req.body as any)?.routePath) ? (req.body as any).routePath : [];
+    const orderIds = Array.isArray((req.body as any)?.orderIds)
+      ? (req.body as any).orderIds.map((id: unknown) => String(id).trim()).filter(Boolean)
+      : [];
 
     if (!deliveryBoyId) {
       return res.status(400).json({ error: "deliveryBoyId is required" });
     }
     if (!orderIds || orderIds.length === 0) {
       return res.status(400).json({ error: "orderIds is required" });
+    }
+    if (new Set(orderIds).size !== orderIds.length) {
+      return res.status(400).json({ error: "orderIds must not contain duplicates" });
+    }
+    if (orderIds.length > PREVIEW_CAPACITY) {
+      return res.status(400).json({
+        error: `A customer cluster can contain at most ${PREVIEW_CAPACITY} orders`,
+      });
     }
 
     const deliveryBoy = await DeliveryBoy.findById(deliveryBoyId).select(
@@ -1848,40 +2038,45 @@ export const assignComputedCluster = async (req: Request, res: Response) => {
     }
 
     const orderInputs: OrderInput[] = orders.map((order: any) => {
-      if (!order.address?.lat || !order.address?.lng) {
+      const lat = Number(order.address?.lat);
+      const lng = Number(order.address?.lng);
+      if (
+        !Number.isFinite(lat) || !Number.isFinite(lng) ||
+        lat < 6 || lat > 37 || lng < 68 || lng > 98
+      ) {
         throw new Error(`Order ${order._id} missing delivery address coordinates`);
       }
       return {
         orderId: String(order._id),
-        lat: order.address.lat,
-        lng: order.address.lng,
+        lat,
+        lng,
         pincode: order.address.pincode,
         locality: order.address.city || order.address.admin_district,
       };
     });
 
-    const result = cvrpRouteAssignmentService.computeRoutes(orderInputs, {
-      type: "AUTO",
-      capacity: 1,
-      maxDistanceKm: 1000000,
-    });
-
-    const inputSet = new Set(orderIds.map((x: any) => String(x)));
-    const matching = (result.routes || []).find((r) => {
-      if (!Array.isArray(r.orders)) return false;
-      if (r.orders.length !== inputSet.size) return false;
-      for (const id of r.orders) {
-        if (!inputSet.has(String(id))) return false;
+    const selectedCluster = await cvrpRouteAssignmentService.computeCustomerClusters(
+      orderInputs,
+      {
+        type: "AUTO",
+        capacity: PREVIEW_CAPACITY,
+        maxDistanceKm: PREVIEW_MAX_DISTANCE_KM,
+        clusterDrivingDistanceKm: PREVIEW_CLUSTER_DRIVING_DISTANCE_KM,
       }
-      return true;
-    });
-
-    if (!matching) {
-      return res.status(400).json({
-        error: "Selected cluster is not valid for current orders",
-        message: "Recompute preview and try again",
+    );
+    if (
+      selectedCluster.routes.length !== 1 ||
+      selectedCluster.routes[0].orderCount !== orderInputs.length
+    ) {
+      return res.status(409).json({
+        error: "Selected orders do not form one customer cluster",
+        message: "Recompute the preview and assign a cluster that meets the nearby-customer rules.",
       });
     }
+
+    // Recompute the selected customer cluster server-side. Never trust the
+    // client-provided routePath to define the driver's stop order.
+    const matching = selectedCluster.routes[0];
 
     const ordersJoined = (matching.orders || []).join(",");
     const digest = crypto.createHash("sha1").update(ordersJoined).digest("hex").slice(0, 12);
@@ -1895,12 +2090,7 @@ export const assignComputedCluster = async (req: Request, res: Response) => {
     const persisted = await PersistedRoute.create({
       routeId: stableRouteId,
       orderIds: (matching.orders || []).map((id) => new mongoose.Types.ObjectId(String(id))),
-      routePath:
-        Array.isArray(routePath) && routePath.length > 0
-          ? routePath
-          : Array.isArray(matching.routePath) && matching.routePath.length > 0
-            ? matching.routePath
-            : ["WAREHOUSE", ...(matching.orders || [])],
+      routePath: matching.routePath,
       vehicleType: "AUTO",
       totalDistanceKm: Number(matching.totalDistanceKm) || 0,
       estimatedTimeMin: Number(matching.estimatedTimeMin) || 0,
@@ -1950,7 +2140,12 @@ export const assignComputedCluster = async (req: Request, res: Response) => {
       },
     });
   } catch (error: any) {
-    res.status(500).json({ error: "Failed to assign route", message: error?.message || "Unknown error" });
+    res.status(error instanceof GoogleRoutesUnavailableError ? 503 : 500).json({
+      error: error instanceof GoogleRoutesUnavailableError
+        ? "Google Maps road routing is unavailable"
+        : "Failed to assign route",
+      message: error?.message || "Unknown error",
+    });
   }
 };
 

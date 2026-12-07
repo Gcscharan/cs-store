@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
+import { getCurrentLocation } from "../utils/geolocation";
 
 export type GeolocationPermissionState = "granted" | "denied" | "prompt" | null;
 
@@ -31,13 +32,13 @@ function mapGeolocationError(error: GeolocationPositionError): GeolocationError 
   let type: GeolocationError["type"];
 
   switch (error.code) {
-    case error.PERMISSION_DENIED:
+    case 1:
       type = "permission_denied";
       break;
-    case error.POSITION_UNAVAILABLE:
+    case 2:
       type = "position_unavailable";
       break;
-    case error.TIMEOUT:
+    case 3:
       type = "timeout";
       break;
     default:
@@ -105,7 +106,7 @@ export function useGeolocation(): UseGeolocationResult {
     setError(null);
 
     return new Promise((resolve) => {
-      navigator.geolocation.getCurrentPosition(
+      getCurrentLocation().then(
         (pos) => {
           setPosition(pos);
           setLoading(false);
@@ -113,18 +114,19 @@ export function useGeolocation(): UseGeolocationResult {
           resolve(pos);
         },
         (err) => {
-          const mappedError = mapGeolocationError(err);
+          const mappedError = typeof err?.code === "number"
+            ? mapGeolocationError(err as GeolocationPositionError)
+            : {
+                code: 0,
+                message: "Unable to fetch your location. Please enter your address manually.",
+                type: "unknown" as const,
+              };
           setError(mappedError);
           setLoading(false);
-          if (err.code === err.PERMISSION_DENIED) {
+          if (mappedError.type === "permission_denied") {
             setPermissionState("denied");
           }
           resolve(null);
-        },
-        {
-          enableHighAccuracy: true,
-          timeout: 10000,
-          maximumAge: 0,
         }
       );
     });

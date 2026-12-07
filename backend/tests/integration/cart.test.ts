@@ -76,6 +76,28 @@ describe("Cart Endpoints", () => {
       expect(response.body.cart.totalAmount).toBe(500);
     });
 
+    it("should reject a duplicate add when the resulting cart quantity exceeds available stock", async () => {
+      await request(app)
+        .post("/api/cart/add")
+        .set(authHeaders)
+        .send({ productId: product._id, quantity: 8 })
+        .expect(200);
+
+      const response = await request(app)
+        .post("/api/cart/add")
+        .set(authHeaders)
+        .send({ productId: product._id, quantity: 3 })
+        .expect(400);
+
+      expect(response.body).toHaveProperty("message");
+      expect(response.body.message).toContain("Insufficient stock");
+
+      const cart = await request(app).get("/api/cart").set(authHeaders).expect(200);
+      expect(cart.body.cart.items).toHaveLength(1);
+      expect(cart.body.cart.items[0].quantity).toBe(8);
+      expect(cart.body.cart.totalAmount).toBe(800);
+    });
+
     it("should not add item with insufficient stock", async () => {
       const cartData = {
         productId: product._id,
@@ -89,6 +111,19 @@ describe("Cart Endpoints", () => {
         .expect(400);
 
       expect(response.body).toHaveProperty("message");
+      expect(response.body.message).toContain("Insufficient stock");
+    });
+
+    it("should enforce available stock after active order reservations", async () => {
+      const { Product } = await import("../../src/models/Product");
+      await Product.findByIdAndUpdate(product._id, { $set: { reservedStock: 7 } });
+
+      const response = await request(app)
+        .post("/api/cart/add")
+        .set(authHeaders)
+        .send({ productId: product._id, quantity: 4 })
+        .expect(400);
+
       expect(response.body.message).toContain("Insufficient stock");
     });
 
@@ -404,6 +439,36 @@ describe("Cart Endpoints", () => {
       expect(response.body.cart.items).toHaveLength(1);
       expect(response.body.cart.items[0].productId).toBe(product2._id.toString());
       expect(response.body.cart.totalAmount).toBe(150); // 50 * 3
+    });
+  });
+
+  describe("Cart ownership", () => {
+    it("does not let another customer update or remove the owner's cart item", async () => {
+      await request(app)
+        .post("/api/cart/add")
+        .set(authHeaders)
+        .send({ productId: product._id, quantity: 2 })
+        .expect(200);
+
+      const otherUser = await createTestUser();
+      const otherHeaders = getAuthHeaders(otherUser);
+
+      await request(app)
+        .put("/api/cart/update")
+        .set(otherHeaders)
+        .send({ productId: product._id, quantity: 1 })
+        .expect(404);
+
+      await request(app)
+        .delete("/api/cart/remove")
+        .set(otherHeaders)
+        .send({ productId: product._id })
+        .expect(404);
+
+      const ownerCart = await request(app).get("/api/cart").set(authHeaders).expect(200);
+      expect(ownerCart.body.cart.items).toHaveLength(1);
+      expect(ownerCart.body.cart.items[0].quantity).toBe(2);
+      expect(ownerCart.body.cart.totalAmount).toBe(200);
     });
   });
 });

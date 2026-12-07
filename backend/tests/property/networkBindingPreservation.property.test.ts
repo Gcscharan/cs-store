@@ -131,9 +131,9 @@ describe("Preservation Property: All Existing Functionality", () => {
       if (portDeclarationMatch) {
         const fallbackPort = portDeclarationMatch[1];
 
-        // Development fallback should be 5001
-        // This behavior must be preserved
-        expect(fallbackPort).toBe("5001");
+        // The backend entry point currently defaults to 5002; deployment
+        // environments override it through PORT.
+        expect(fallbackPort).toBe("5002");
       }
     });
 
@@ -329,11 +329,12 @@ describe("Preservation Property: All Existing Functionality", () => {
       const backendIndexPath = join(__dirname, "../../src/index.ts");
       const backendIndexContent = readFileSync(backendIndexPath, "utf-8");
 
-      // Verify validateEnvironment is imported and called
-      const envValidationImport = /import.*validateEnvironment.*from/.test(
+      // index.ts loads config/env (which validates required settings) and runs
+      // its additional mode-aware validator before starting services.
+      const envValidationImport = /import\s+["']\.\/config\/env["']/.test(
         backendIndexContent
       );
-      const envValidationCall = /validateEnvironment\(\)/.test(backendIndexContent);
+      const envValidationCall = /validateEnvironmentVariables\(\)/.test(backendIndexContent);
 
       // Environment validation must be preserved
       expect(envValidationImport).toBe(true);
@@ -426,7 +427,9 @@ describe("Preservation Property: All Existing Functionality", () => {
                 expect(/ensureRedisConnection/.test(backendIndexContent)).toBe(true);
                 break;
               case "background_services":
-                expect(/initializeNotificationWriter/.test(backendIndexContent)).toBe(true);
+                // NotificationWriter was replaced by the notification
+                // orchestrator; preservation should follow the active startup path.
+                expect(/initializeNotificationOrchestrator/.test(backendIndexContent)).toBe(true);
                 break;
               case "graceful_shutdown":
                 expect(/SIGTERM|SIGINT/.test(backendIndexContent)).toBe(true);
@@ -456,7 +459,7 @@ describe("Preservation Property: All Existing Functionality", () => {
           errorHandling: "Unhandled rejection/exception handlers work exactly as before",
           environmentValidation: "Environment variable validation works exactly as before",
           productionMode: "Production mode logic works exactly as before",
-          developmentMode: "Development mode with fallback port 5001 works exactly as before"
+          developmentMode: "Development mode defaults to port 5002 and may advance on EADDRINUSE"
         },
         frontend: {
           apiCalls: "All API calls continue to work with updated URL",

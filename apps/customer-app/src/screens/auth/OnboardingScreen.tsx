@@ -12,6 +12,7 @@ import {
   ScrollView,
 } from 'react-native';
 import { useDispatch, useSelector } from 'react-redux';
+import { storage } from '../../utils/storage';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ScreenHeader } from '../../components/ScreenHeader';
 import { Colors } from '../../constants/colors';
@@ -70,18 +71,7 @@ const OnboardingScreen: React.FC = () => {
       }
 
       // 2. Send OTP
-      const result = await sendOtp({ phone }).unwrap();
-      
-      // DEVELOPMENT ONLY: Show OTP in console and alert if available
-      const devResult = result as any;
-      if (devResult.devMode && devResult.otp) {
-        console.log('\n' + '='.repeat(50));
-        console.log('🔑 DEVELOPMENT MODE - OTP RECEIVED');
-        console.log('📱 Phone:', phone);
-        console.log('🔢 OTP:', devResult.otp);
-        console.log('⏰ Expires in:', devResult.expiresIn, 'seconds');
-        console.log('='.repeat(50) + '\n');
-      }
+      await sendOtp({ phone }).unwrap();
       
       setOtpSent(true);
       setOtpCooldown(60);
@@ -119,6 +109,9 @@ const OnboardingScreen: React.FC = () => {
 
     try {
       const response = await completeOnboarding({ name, phone }).unwrap();
+      await storage.setItem('accessToken', response.accessToken);
+      if (response.refreshToken) await storage.setItem('refreshToken', response.refreshToken);
+      else await storage.removeItem('refreshToken');
       dispatch(setTokens({
         accessToken: response.accessToken,
         refreshToken: response.refreshToken,

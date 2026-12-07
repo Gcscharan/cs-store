@@ -65,7 +65,10 @@ const mongoIdArb = fc.stringMatching(/^[0-9a-f]{24}$/);
 
 const orderArb = fc.record({
   _id: mongoIdArb,
+  // deliveryBoyId is the delivery profile reference; the socket room is keyed
+  // by the authenticated User ID stored separately as deliveryPartnerId.
   deliveryBoyId: mongoIdArb,
+  deliveryPartnerId: mongoIdArb,
   userId: mongoIdArb,
   orderStatus: orderStatusArb,
   deliveryStatus: deliveryStatusArb,
@@ -137,7 +140,7 @@ describe('Property 1: Emission targets all three rooms for every status change',
           await emitter.emitStatusChanged({ order, previousStatus, options });
 
           // Must include all three rooms
-          expect(calledRooms).toContain(`delivery:${String(order.deliveryBoyId)}`);
+          expect(calledRooms).toContain(`delivery:${String(order.deliveryPartnerId)}`);
           expect(calledRooms).toContain('admin_room');
           expect(calledRooms).toContain(`order:${String(order.userId)}`);
         },

@@ -11,7 +11,10 @@
     "allowImportingTsExtensions": true,
     "baseUrl": ".",
     "paths": {
-      "@/*": ["src/*"]
+      "@/*": ["src/*"],
+      "@vyaparsetu-platform/shared-utils": ["../packages/shared-utils/src/index.ts"],
+      "@vyaparsetu-platform/shared-utils/*": ["../packages/shared-utils/src/*"],
+      "@vyaparsetu-platform/types": ["../packages/types/src/index.ts"]
     },
     "resolveJsonModule": true,
     "isolatedModules": true,

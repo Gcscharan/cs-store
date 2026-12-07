@@ -35,7 +35,7 @@ import mongoose from 'mongoose';
 import { PaymentIntent } from '../../../models/PaymentIntent';
 import { Order } from '../../../../../models/Order';
 import { applyFix } from '../fixEngine';
-import { assertAllowedTransition } from '../../paymentIntentStateMachine';
+import { assertAllowedTransition, isAllowedTransition } from '../../paymentIntentStateMachine';
 import { runZombieRecoveryScanner } from '../zombieRecoveryScanner';
 
 // ---------------------------------------------------------------------------
@@ -47,6 +47,7 @@ const mockPaymentIntentUpdateOne = PaymentIntent.updateOne as jest.MockedFunctio
 const mockOrderUpdateOne = Order.updateOne as jest.MockedFunction<typeof Order.updateOne>;
 const mockApplyFix = applyFix as jest.MockedFunction<typeof applyFix>;
 const mockAssertAllowedTransition = assertAllowedTransition as jest.MockedFunction<typeof assertAllowedTransition>;
+const mockIsAllowedTransition = isAllowedTransition as jest.MockedFunction<typeof isAllowedTransition>;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -126,6 +127,7 @@ beforeEach(() => {
 
   // Default: assertAllowedTransition is a no-op
   mockAssertAllowedTransition.mockReturnValue(undefined);
+  mockIsAllowedTransition.mockReturnValue(true);
 });
 
 // ---------------------------------------------------------------------------
@@ -200,6 +202,7 @@ describe('ZombieRecoveryScanner', () => {
         expect.objectContaining({
           _id: zombie._id,
           gatewayOrderId: { $exists: false },
+          status: 'CREATED',
         }),
         expect.objectContaining({
           $set: expect.objectContaining({
@@ -234,6 +237,24 @@ describe('ZombieRecoveryScanner', () => {
           }),
         })
       );
+    });
+
+    it('persists the gateway link without changing status when the link transition is disallowed', async () => {
+      const zombie = makeZombie({ zombieRecoveryAttempts: 0, status: 'PAYMENT_PROCESSING' });
+      mockFindZombies([zombie]);
+      mockIsAllowedTransition.mockReturnValue(false);
+
+      const razorpay = makeMockRazorpay({ items: [{ id: 'order_rzp_001', created_at: Math.floor(Date.now() / 1000) }] });
+      await runZombieRecoveryScanner('run-001', { razorpay: razorpay as any }, makeMockAlertChannel() as any);
+
+      expect(mockAssertAllowedTransition).not.toHaveBeenCalledWith('PAYMENT_PROCESSING', 'GATEWAY_ORDER_CREATED');
+      expect(mockPaymentIntentUpdateOne).toHaveBeenLastCalledWith(
+        expect.objectContaining({ status: 'PAYMENT_PROCESSING' }),
+        expect.objectContaining({ $set: expect.not.objectContaining({ status: expect.anything() }) })
+      );
+      expect(mockApplyFix).toHaveBeenCalledWith(expect.objectContaining({
+        afterState: expect.objectContaining({ status: 'PAYMENT_PROCESSING' }),
+      }));
     });
 
     it('skips applyFix when link CAS returns modifiedCount === 0 (already linked by concurrent run)', async () => {

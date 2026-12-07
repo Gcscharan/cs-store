@@ -57,24 +57,28 @@ export const updateOrderInOrdersList = (orders: OrderLike[], updatedOrder: Order
 
 /**
  * Creates a state updater function for order lists.
- * Injects computed allowedActions so buttons stay visible after local state updates.
+ * Preserves server action permissions, deriving actions only for older payloads without them.
  */
 export const createOrderListUpdater = (updatedOrder: OrderLike) => {
   const orderWithActions: OrderLike = {
     ...updatedOrder,
-    allowedActions: getAllowedActions(updatedOrder.orderStatus || updatedOrder.status),
+    allowedActions: Array.isArray(updatedOrder.allowedActions)
+      ? updatedOrder.allowedActions
+      : getAllowedActions(updatedOrder.orderStatus || updatedOrder.status),
   };
   return (prevOrders: OrderLike[]) => updateOrderInOrdersList(prevOrders, orderWithActions);
 };
 
 /**
  * Updates order state for single order detail view.
- * Injects computed allowedActions so buttons stay visible after local state updates.
+ * Preserves server action permissions, deriving actions only for older payloads without them.
  */
 export const updateSingleOrderState = (currentOrder: OrderLike | null | undefined, updatedOrder: OrderLike): OrderLike | null => {
   const orderWithActions: OrderLike = {
     ...updatedOrder,
-    allowedActions: getAllowedActions(updatedOrder.orderStatus || updatedOrder.status),
+    allowedActions: Array.isArray(updatedOrder.allowedActions)
+      ? updatedOrder.allowedActions
+      : getAllowedActions(updatedOrder.orderStatus || updatedOrder.status),
   };
   if (!currentOrder) return orderWithActions;
   return currentOrder._id === updatedOrder._id ? orderWithActions : currentOrder;

@@ -37,6 +37,7 @@ jest.mock("../../controllers/adminController", () => ({
 jest.mock("../../domains/catalog/controllers/productController", () => ({
   createProduct: (_req: any, res: any) => res.json({}),
   updateProduct: (_req: any, res: any) => res.json({}),
+  deleteProduct: (_req: any, res: any) => res.json({}),
   publishProduct: (_req: any, res: any) => res.json({}),
 }));
 

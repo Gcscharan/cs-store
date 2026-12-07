@@ -1,4 +1,4 @@
-import { configureStore, combineReducers } from '@reduxjs/toolkit';
+import { configureStore, combineReducers, Middleware } from '@reduxjs/toolkit';
 import { setupListeners } from '@reduxjs/toolkit/query';
 import { 
   persistStore, 
@@ -12,21 +12,28 @@ import {
 } from 'redux-persist';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import authReducer from './slices/authSlice';
+import { logout as logoutAction } from './slices/authSlice';
 import cartReducer from './slices/cartSlice';
 import uiReducer from './slices/uiSlice';
 import { baseApi } from '../api/baseApi';
+import { storage } from '../utils/storage';
+import { migrateAuthPersistedState, migrateRootPersistedState } from './authPersistMigration';
 
 const persistConfig = {
   key: 'root',
+  version: 2,
   storage: AsyncStorage,
-  whitelist: ['auth', 'cart'],
+  whitelist: ['cart'],
   blacklist: [baseApi.reducerPath],
+  migrate: migrateRootPersistedState,
 };
 
 const authPersistConfig = {
   key: 'auth',
+  version: 2,
   storage: AsyncStorage,
-  whitelist: ['status', 'user', 'accessToken', 'refreshToken'],
+  whitelist: ['status', 'user'],
+  migrate: migrateAuthPersistedState,
 };
 
 const cartPersistConfig = {
@@ -42,6 +49,18 @@ const rootReducer = combineReducers({
   [baseApi.reducerPath]: baseApi.reducer,
 });
 
+const authSessionCleanupMiddleware: Middleware = ({ dispatch }) => (next) => (action) => {
+  const result = next(action);
+  if (logoutAction.match(action)) {
+    void Promise.all([
+      storage.removeItem('accessToken'),
+      storage.removeItem('refreshToken'),
+    ]).catch(() => undefined);
+    dispatch(baseApi.util.resetApiState());
+  }
+  return result;
+};
+
 const persistedReducer = persistReducer(persistConfig, rootReducer);
 
 export const store = configureStore({
@@ -55,7 +74,7 @@ export const store = configureStore({
       },
       // Performance optimization: Disable immutability check for large state in dev
       immutableCheck: { warnAfter: 128 },
-    }).concat(baseApi.middleware as any),
+    }).concat(baseApi.middleware as any, authSessionCleanupMiddleware),
 });
 
 export const persistor = persistStore(store);

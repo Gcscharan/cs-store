@@ -31,8 +31,17 @@ type PreviewCluster = {
   orderCount: number;
   distanceKm: number;
   estimatedTimeMin: number;
+  isOutlierRoute?: boolean;
+  outlierReason?: string;
   orders: Array<string | PreviewOrder>;
   routePath?: string[];
+};
+
+type UnclusteredOrder = { orderId: string; reason: string };
+type ClusterRules = {
+  maxOrdersPerCluster: number;
+  maxGoogleRouteDistanceKm: number;
+  maxCustomerDrivingDistanceKm: number;
 };
 
 type DeliveryBoyListItem = {
@@ -59,6 +68,12 @@ const AdminRoutesPreviewPage: React.FC = () => {
   );
 
   const [clusters, setClusters] = useState<PreviewCluster[]>([]);
+  const [unclusteredOrders, setUnclusteredOrders] = useState<UnclusteredOrder[]>([]);
+  const [clusterRules, setClusterRules] = useState<ClusterRules>({
+    maxOrdersPerCluster: 5,
+    maxGoogleRouteDistanceKm: 35,
+    maxCustomerDrivingDistanceKm: 3,
+  });
   const [loading, setLoading] = useState(false);
 
   const [deliveryBoys, setDeliveryBoys] = useState<DeliveryBoyListItem[]>([]);
@@ -160,10 +175,15 @@ const AdminRoutesPreviewPage: React.FC = () => {
 
       const list = Array.isArray((data as any).clusters) ? (data as any).clusters : [];
       setClusters(list);
+      setUnclusteredOrders(
+        Array.isArray((data as any).unclusteredOrders) ? (data as any).unclusteredOrders : []
+      );
+      if ((data as any).clusterRules) setClusterRules((data as any).clusterRules);
     } catch (e: any) {
       console.error("Preview compute error:", e);
       toast.error(e?.message || "Failed to compute preview clusters");
       setClusters([]);
+      setUnclusteredOrders([]);
     } finally {
       setLoading(false);
     }
@@ -301,7 +321,12 @@ const AdminRoutesPreviewPage: React.FC = () => {
             </button>
             <div>
               <h1 className="text-3xl font-bold text-gray-900">Routes / Clusters Preview</h1>
-              <p className="text-gray-600">Preview-only (no changes until you assign)</p>
+              <p className="text-gray-600">
+                Preview-only. Groups hold up to {clusterRules.maxOrdersPerCluster} orders, with customers within {clusterRules.maxCustomerDrivingDistanceKm} km driving distance of the anchor and a Google road-route limit of {clusterRules.maxGoogleRouteDistanceKm} km.
+              </p>
+              <p className="text-xs text-gray-500 mt-1">
+                Road distance and stop order come from Google Routes. Assigning a cluster is a separate action.
+              </p>
             </div>
           </div>
 
@@ -320,16 +345,46 @@ const AdminRoutesPreviewPage: React.FC = () => {
         ) : clusters.length === 0 ? (
           <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-10 text-center">
             <p className="text-gray-900 font-semibold text-lg mb-2">No clusters</p>
-            <p className="text-gray-600">No PACKED orders were found for preview.</p>
+            <p className="text-gray-600">
+              {unclusteredOrders.length > 0
+                ? "Packed orders were found, but none could be routed using their saved locations."
+                : "No PACKED orders were found for preview."}
+            </p>
+            {unclusteredOrders.length > 0 && (
+              <ul className="mt-4 text-left text-sm text-amber-900">
+                {unclusteredOrders.map((order) => (
+                  <li key={order.orderId} className="mb-1">
+                    Order {order.orderId.slice(-6)}: {order.reason}
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         ) : (
           <div className="space-y-4">
+            {unclusteredOrders.length > 0 && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900" role="status">
+                <p className="font-semibold">{unclusteredOrders.length} packed order(s) need location fixes</p>
+                <ul className="mt-2 space-y-1">
+                  {unclusteredOrders.map((order) => (
+                    <li key={order.orderId}>
+                      Order {order.orderId.slice(-6)}: {order.reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {clusters.map((c, idx) => (
               <div key={c.tempClusterId || `cluster-${idx}`} className="bg-white rounded-lg shadow-sm border border-gray-200 p-5">
                 <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
                   <div className="flex-1">
                     <p className="text-sm text-gray-500">Cluster</p>
                     <p className="text-xl font-bold text-gray-900">{c.tempClusterId}</p>
+                    {c.isOutlierRoute && (
+                      <p className="mt-1 text-xs font-medium text-amber-700">
+                        Long route: {c.outlierReason || "review distance before assignment"}
+                      </p>
+                    )}
 
                     <div className="mt-3 grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
                       <div>
@@ -337,7 +392,7 @@ const AdminRoutesPreviewPage: React.FC = () => {
                         <p className="font-semibold text-gray-900">{c.orderCount}</p>
                       </div>
                       <div>
-                        <p className="text-gray-500">Distance</p>
+                        <p className="text-gray-500">Google road distance</p>
                         <p className="font-semibold text-gray-900">{Number(c.distanceKm || 0).toFixed(1)} km</p>
                       </div>
                       <div>

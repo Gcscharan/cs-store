@@ -13,6 +13,16 @@ export class CartService {
     this.productRepository = new ProductRepository();
   }
 
+  private invalidQuantity(message = "Quantity must be a finite number greater than 0") {
+    const err: any = new Error(message);
+    err.statusCode = 400;
+    return err;
+  }
+
+  private cartResponseItems(populatedCart: any): CartItem[] {
+    return (populatedCart?.items || []).map(formatCartItem);
+  }
+
   async getCart(userId: string): Promise<CartResponse> {
     logger.info('[CartService] getCart - userId:', userId);
     
@@ -96,10 +106,8 @@ export class CartService {
       throw err;
     }
 
-    if (quantity <= 0) {
-      const err: any = new Error("Quantity must be greater than 0");
-      err.statusCode = 400;
-      throw err;
+    if (typeof quantity !== "number" || !Number.isFinite(quantity) || quantity <= 0) {
+      throw this.invalidQuantity();
     }
 
     // Verify product exists and is available for purchase
@@ -143,10 +151,21 @@ export class CartService {
       throw err;
     }
 
+    if ((product as any).isActive === false) {
+      const err: any = new Error("Product is currently inactive");
+      err.statusCode = 400;
+      throw err;
+    }
+
     const stock = Number((product as any).stock || 0);
     const reservedStock = Number((product as any).reservedStock || 0);
     const availableStock = stock - reservedStock;
-    if (availableStock < quantity) {
+    // The cart quantity is not a stock reservation, but it must be included in
+    // the customer-facing limit so successive adds cannot exceed available stock.
+    const existingCart = await this.cartRepository.findByUserId(userId);
+    const currentQuantity = (existingCart?.items || []).reduce((sum: number, item: any) =>
+      String(item.productId) === String(product._id) ? sum + Number(item.quantity || 0) : sum, 0);
+    if (availableStock < currentQuantity + quantity) {
       const err: any = new Error("Insufficient stock");
       err.statusCode = 400;
       throw err;
@@ -165,18 +184,27 @@ export class CartService {
           || (product.images[0] as any)?.variants?.medium
           || (product.images[0] as any)?.variants?.original
           || "/placeholder-product.svg",
-      quantity
+      quantity,
+      availableStock
     );
+
+    if (!cart) {
+      const err: any = new Error("Insufficient stock");
+      err.statusCode = 400;
+      throw err;
+    }
 
     // Get cart with populated product details for response
     const populatedCart = await this.cartRepository.findByUserIdWithPopulate(userId);
+    const responseItems = this.cartResponseItems(populatedCart);
+    const responseTotals = calculateCartTotals(responseItems);
 
     return {
       message: "Item added to cart",
       cart: {
-        items: populatedCart?.items.map(formatCartItem) || [],
-        totalAmount: cart.total,
-        itemCount: cart.itemCount,
+        items: responseItems,
+        totalAmount: responseTotals.total,
+        itemCount: responseTotals.itemCount,
       },
     };
   }
@@ -197,6 +225,10 @@ export class CartService {
       throw err;
     }
 
+    if (typeof quantity !== "number" || !Number.isFinite(quantity)) {
+      throw this.invalidQuantity("Quantity must be a finite number");
+    }
+
     // Ensure cart exists and item is present before validating the product
     const existingCart = await this.cartRepository.findByUserId(userId);
     if (!existingCart) {
@@ -205,11 +237,11 @@ export class CartService {
       throw err;
     }
 
-    const hasItem = (existingCart.items || []).some((it: any) =>
+    const existingItem = (existingCart.items || []).find((it: any) =>
       String(it.productId) === String(productId)
     );
 
-    if (!hasItem) {
+    if (!existingItem) {
       const err: any = new Error("Item not found in cart");
       err.statusCode = 404;
       throw err;
@@ -220,6 +252,12 @@ export class CartService {
       const product = await this.productRepository.findById(productId);
       if (!product) {
         const err: any = new Error("Product not found");
+        err.statusCode = 400;
+        throw err;
+      }
+
+      if ((product as any).isActive === false) {
+        const err: any = new Error("Product is currently inactive");
         err.statusCode = 400;
         throw err;
       }
@@ -244,13 +282,15 @@ export class CartService {
 
     // Get cart with populated product details for response
     const populatedCart = await this.cartRepository.findByUserIdWithPopulate(userId);
+    const responseItems = this.cartResponseItems(populatedCart);
+    const responseTotals = calculateCartTotals(responseItems);
 
     return {
       message: "Cart updated",
       cart: {
-        items: populatedCart?.items.map(formatCartItem) || [],
-        totalAmount: cart.total,
-        itemCount: cart.itemCount,
+        items: responseItems,
+        totalAmount: responseTotals.total,
+        itemCount: responseTotals.itemCount,
       },
     };
   }
@@ -291,13 +331,15 @@ export class CartService {
 
     // Get cart with populated product details for response
     const populatedCart = await this.cartRepository.findByUserIdWithPopulate(userId);
+    const responseItems = this.cartResponseItems(populatedCart);
+    const responseTotals = calculateCartTotals(responseItems);
 
     return {
       message: "Item removed from cart",
       cart: {
-        items: populatedCart?.items.map(formatCartItem) || [],
-        totalAmount: cart.total,
-        itemCount: cart.itemCount,
+        items: responseItems,
+        totalAmount: responseTotals.total,
+        itemCount: responseTotals.itemCount,
       },
     };
   }
@@ -320,13 +362,15 @@ export class CartService {
 
     // Get cart with populated product details for response (will be empty after clear)
     const populatedCart = await this.cartRepository.findByUserIdWithPopulate(userId);
+    const responseItems = this.cartResponseItems(populatedCart);
+    const responseTotals = calculateCartTotals(responseItems);
 
     return {
       message: "Cart cleared",
       cart: {
-        items: populatedCart?.items.map(formatCartItem) || [],
-        totalAmount: cart.total,
-        itemCount: cart.itemCount,
+        items: responseItems,
+        totalAmount: responseTotals.total,
+        itemCount: responseTotals.itemCount,
       },
     };
   }

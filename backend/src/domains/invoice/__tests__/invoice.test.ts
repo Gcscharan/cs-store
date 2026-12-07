@@ -20,6 +20,7 @@ describe("Invoice System", () => {
     const user = await User.create({
       name: "Test User",
       email: "test@example.com",
+      phone: "9876543210",
       password: "hashedpassword",
       role: "customer",
     });

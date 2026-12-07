@@ -11,6 +11,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { AuthRequest } from './auth';
 import mongoose from 'mongoose';
+import { isValidReviewImageUrl } from '../utils/reviewValidation';
 
 /**
  * Validation result interface
@@ -175,12 +176,10 @@ export const validateCreateReview = (
             value: image
           });
         } else {
-          try {
-            new URL(image);
-          } catch {
+          if (!isValidReviewImageUrl(image)) {
             errors.push({
               field: `images[${index}]`,
-              message: 'Invalid image URL format',
+              message: 'Image URL must use http or https',
               value: image
             });
           }
@@ -221,6 +220,12 @@ export const validateUpdateReview = (
 ): Response | void => {
   const errors: ValidationError[] = [];
   const { rating, comment, images } = req.body;
+  const allowedFields = new Set(['rating', 'comment', 'images']);
+  const unknownFields = Object.keys(req.body || {}).filter((field) => !allowedFields.has(field));
+  unknownFields.forEach((field) => errors.push({
+    field,
+    message: 'Field cannot be updated'
+  }));
 
   // Check if at least one field is provided for update
   if (rating === undefined && comment === undefined && images === undefined) {
@@ -289,12 +294,10 @@ export const validateUpdateReview = (
             value: image
           });
         } else {
-          try {
-            new URL(image);
-          } catch {
+          if (!isValidReviewImageUrl(image)) {
             errors.push({
               field: `images[${index}]`,
-              message: 'Invalid image URL format',
+              message: 'Image URL must use http or https',
               value: image
             });
           }

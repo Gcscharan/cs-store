@@ -1,6 +1,7 @@
 import React from 'react';
 import { render, fireEvent } from '@testing-library/react-native';
 import { GlobalConnectivityBanner } from '../GlobalConnectivityBanner';
+import { DELIVERY_COLORS } from '../../../../constants/deliveryTheme';
 import { ConnectivityState } from '../../../../hooks/delivery/useConnectivityState';
 
 // Mock useConnectivityState so we can control state in tests
@@ -203,7 +204,7 @@ describe('GlobalConnectivityBanner', () => {
       const banner = getByLabelText('Syncing 2 actions');
       expect(banner.props.style).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ backgroundColor: '#D69E2E' }),
+          expect.objectContaining({ backgroundColor: DELIVERY_COLORS.warning }),
         ])
       );
     });
@@ -217,7 +218,7 @@ describe('GlobalConnectivityBanner', () => {
       const banner = getByLabelText('Reconnected');
       expect(banner.props.style).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ backgroundColor: '#38A169' }),
+          expect.objectContaining({ backgroundColor: DELIVERY_COLORS.success }),
         ])
       );
     });
@@ -231,7 +232,7 @@ describe('GlobalConnectivityBanner', () => {
       const banner = getByLabelText('Queue replaying');
       expect(banner.props.style).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ backgroundColor: '#D69E2E' }),
+          expect.objectContaining({ backgroundColor: DELIVERY_COLORS.warning }),
         ])
       );
     });

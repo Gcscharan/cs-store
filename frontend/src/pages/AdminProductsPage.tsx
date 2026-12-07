@@ -3,7 +3,6 @@ import { useNavigate } from "react-router-dom";
 import { useSelector } from "react-redux";
 import { RootState } from "../store";
 import {
-  useUpdateProductMutation,
   useDeleteProductMutation,
 } from "../store/api";
 import {
@@ -22,8 +21,17 @@ import {
   X,
 } from "lucide-react";
 import FileUpload from "../components/FileUpload";
+import axiosApi from "../api/axiosInstance";
 import { getProductImage } from "../utils/image";
 import { API_BASE_URL } from "../config/runtime";
+import {
+  getAdminProductActionError,
+  normalizeAdminProductBulkResult,
+} from "../utils/adminProductManagement";
+import {
+  useUpdateAdminProductMutation,
+  useUpdateAdminProductStatusMutation,
+} from "../features/admin/adminProductsApi";
 
 interface Product {
   _id: string;
@@ -34,9 +42,10 @@ interface Product {
   category: string;
   stock: number;
   weight?: number;
-  images?: string[] | { full: string; thumb: string }[];
+  images?: string[] | { full?: string; thumb?: string; publicId?: string; variants?: Record<string, string>; formats?: Record<string, string>; metadata?: Record<string, number> }[];
   createdAt: string;
   updatedAt: string;
+  status?: "draft" | "published";
 }
 
 const AdminProductsPage: React.FC = () => {
@@ -44,11 +53,14 @@ const AdminProductsPage: React.FC = () => {
   const { tokens, isAuthenticated, user, loading } = useSelector(
     (state: RootState) => state.auth
   );
-  const [updateProductMutation] = useUpdateProductMutation();
-  const [deleteProductMutation] = useDeleteProductMutation();
+  const [updateProductMutation, { isLoading: isUpdatingProduct }] = useUpdateAdminProductMutation();
+  const [deleteProductMutation, { isLoading: isDeletingProduct }] = useDeleteProductMutation();
+  const [updateProductStatus, { isLoading: isChangingStatus }] = useUpdateAdminProductStatusMutation();
   const [products, setProducts] = useState<Product[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("");
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -61,7 +73,7 @@ const AdminProductsPage: React.FC = () => {
     category: "",
     stock: 0,
     weight: 0,
-    images: [] as { full: string; thumb: string }[],
+    images: [] as { full: string; thumb: string; publicId?: string; variants?: Record<string, string>; formats?: Record<string, string>; metadata?: Record<string, number> }[],
   });
 
   // ── Bulk Upload State ──────────────────────────────────────────────────────
@@ -70,7 +82,7 @@ const AdminProductsPage: React.FC = () => {
   const [bulkPreview, setBulkPreview] = useState<any[]>([]);
   const [bulkErrors, setBulkErrors] = useState<string[]>([]);
   const [isBulkUploading, setIsBulkUploading] = useState(false);
-  const [bulkResult, setBulkResult] = useState<{ created: number; failed: number } | null>(null);
+  const [bulkResult, setBulkResult] = useState<{ created: number; failed: number; errors: string[] } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Check authentication
@@ -104,8 +116,7 @@ const AdminProductsPage: React.FC = () => {
       });
 
       if (!response.ok) {
-        const errorData = await response.json();
-        console.error("API error response:", errorData);
+        const errorData = await response.json().catch(() => ({}));
 
         // Handle token expiration
         if (response.status === 401 || response.status === 403) {
@@ -115,13 +126,12 @@ const AdminProductsPage: React.FC = () => {
           return;
         }
 
-        throw new Error(errorData.error || "Failed to fetch products");
+        throw new Error(errorData.message || errorData.error || "Failed to fetch products");
       }
 
       const data = await response.json();
       setProducts(data.products || []);
     } catch (err) {
-      console.error("Error fetching products:", err);
       setError(
         err instanceof Error
           ? err.message
@@ -138,11 +148,27 @@ const AdminProductsPage: React.FC = () => {
     }
 
     try {
+      setActionError(null);
+      setActionSuccess(null);
       await deleteProductMutation(productId).unwrap();
-      setProducts(products.filter((p) => p._id !== productId));
+      setProducts((current) => current.filter((p) => p._id !== productId));
+      setActionSuccess("Product deleted.");
     } catch (err) {
-      console.error("Error deleting product:", err);
-      alert("Failed to delete product. Please try again.");
+      setActionError(getAdminProductActionError(err, "Failed to delete product. Please try again."));
+    }
+  };
+
+  const handleProductStatusChange = async (product: Product) => {
+    if (product.status !== "published") return;
+    if (!window.confirm(`Are you sure you want to deactivate “${product.name}”?`)) return;
+    try {
+      setActionError(null);
+      setActionSuccess(null);
+      await updateProductStatus({ id: product._id, status: "draft" }).unwrap();
+      await fetchProducts();
+      setActionSuccess(`“${product.name}” was deactivated.`);
+    } catch (err) {
+      setActionError(getAdminProductActionError(err, "Failed to deactivate product. Please try again."));
     }
   };
 
@@ -150,7 +176,7 @@ const AdminProductsPage: React.FC = () => {
     setEditingProduct(product);
     
     // Convert images to dual-resolution format
-    let convertedImages: { full: string; thumb: string }[] = [];
+    let convertedImages: { full: string; thumb: string; publicId?: string; variants?: Record<string, string>; formats?: Record<string, string>; metadata?: Record<string, number> }[] = [];
     
     if (product.images && product.images.length > 0) {
       if (typeof product.images[0] === 'string') {
@@ -160,8 +186,15 @@ const AdminProductsPage: React.FC = () => {
           thumb: img as string // Use same image for both full and thumb
         }));
       } else {
-        // New format: already dual-resolution
-        convertedImages = product.images as { full: string; thumb: string }[];
+        // Keep media ownership and rendition metadata through the edit form.
+        convertedImages = product.images.map((image: any) => ({
+          full: image?.variants?.original || image?.full || image?.url || "",
+          thumb: image?.variants?.thumb || image?.thumb || image?.variants?.original || image?.full || "",
+          publicId: image?.publicId,
+          variants: image?.variants,
+          formats: image?.formats,
+          metadata: image?.metadata,
+        }));
       }
     }
     
@@ -183,14 +216,37 @@ const AdminProductsPage: React.FC = () => {
     if (!editingProduct) return;
 
     try {
+      setActionError(null);
+      setActionSuccess(null);
+      const oldPublicIds = new Set((editingProduct.images || []).flatMap((image: any) =>
+        typeof image === "object" && image?.publicId ? [image.publicId] : [],
+      ));
+      const retainedPublicIds = new Set(editFormData.images.flatMap((image) => image.publicId ? [image.publicId] : []));
+
       await updateProductMutation({
         id: editingProduct._id,
         ...editFormData,
-        images: editFormData.images,
+        images: editFormData.images.map((image) => image.variants && image.publicId
+          ? {
+              publicId: image.publicId,
+              variants: image.variants,
+              ...(image.formats ? { formats: image.formats } : {}),
+              ...(image.metadata ? { metadata: image.metadata } : {}),
+            }
+          : image.full),
       }).unwrap();
 
+      const removedPublicIds = [...oldPublicIds].filter((publicId) => !retainedPublicIds.has(publicId));
+      const cleanupResults = await Promise.allSettled(removedPublicIds.map((publicId) =>
+        axiosApi.delete("/uploads/images", { data: { publicId } }),
+      ));
+
       // Refresh products list
-      fetchProducts();
+      await fetchProducts();
+      const failedCleanupCount = cleanupResults.filter((result) => result.status === "rejected").length;
+      setActionSuccess(failedCleanupCount
+        ? `Product updated. ${failedCleanupCount} removed image${failedCleanupCount === 1 ? "" : "s"} could not be deleted.`
+        : "Product updated.");
       setShowEditModal(false);
       setEditingProduct(null);
       setEditFormData({
@@ -204,8 +260,16 @@ const AdminProductsPage: React.FC = () => {
         images: [],
       });
     } catch (error) {
-      console.error("Error updating product:", error);
-      alert("Failed to update product. Please try again.");
+      // Uploads that have not been attached to the product can be safely removed.
+      const originalPublicIds = new Set((editingProduct.images || []).flatMap((image: any) =>
+        typeof image === "object" && image?.publicId ? [image.publicId] : [],
+      ));
+      const newPublicIds = [...new Set(editFormData.images.flatMap((image) => image.publicId ? [image.publicId] : []))]
+        .filter((publicId) => !originalPublicIds.has(publicId));
+      await Promise.allSettled(newPublicIds.map((publicId) =>
+        axiosApi.delete("/uploads/images", { data: { publicId } }),
+      ));
+      setActionError(getAdminProductActionError(error, "Failed to update product. Please try again."));
     }
   };
 
@@ -318,8 +382,8 @@ const AdminProductsPage: React.FC = () => {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || 'Bulk upload failed');
-      setBulkResult({ created: data.created || products.length, failed: data.failed || 0 });
-      fetchProducts();
+      setBulkResult(normalizeAdminProductBulkResult(data, products.length));
+      await fetchProducts();
     } catch (err: any) {
       setBulkErrors([err.message || 'Upload failed']);
     } finally {
@@ -364,6 +428,22 @@ const AdminProductsPage: React.FC = () => {
   return (
     <div className="min-h-screen bg-gray-50">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {actionError && (
+          <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+            <div className="flex items-start justify-between gap-3">
+              <span>{actionError}</span>
+              <button type="button" onClick={() => setActionError(null)} aria-label="Dismiss error"><X className="h-4 w-4" /></button>
+            </div>
+          </div>
+        )}
+        {actionSuccess && (
+          <div role="status" className="mb-4 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800">
+            <div className="flex items-start justify-between gap-3">
+              <span>{actionSuccess}</span>
+              <button type="button" onClick={() => setActionSuccess(null)} aria-label="Dismiss success"><X className="h-4 w-4" /></button>
+            </div>
+          </div>
+        )}
         {/* Header */}
         <div className="mb-8">
           <div className="flex items-center mb-4">
@@ -569,11 +649,24 @@ const AdminProductsPage: React.FC = () => {
                           >
                             <Edit className="h-4 w-4" />
                           </button>
+                          {product.status === "published" && (
+                            <button
+                              disabled={isChangingStatus || isDeletingProduct || isUpdatingProduct}
+                              title="Deactivate product"
+                              aria-label={`Deactivate ${product.name}`}
+                              onClick={() => handleProductStatusChange(product)}
+                              className="text-indigo-600 hover:text-indigo-900 p-1 disabled:opacity-50"
+                            >
+                              {isChangingStatus ? "Updating…" : "Deactivate"}
+                            </button>
+                          )}
                           <button
+                            disabled={isDeletingProduct || isUpdatingProduct || isChangingStatus}
                             onClick={() => handleDeleteProduct(product._id)}
-                            className="text-red-600 hover:text-red-900 p-1"
+                            className="text-red-600 hover:text-red-900 p-1 disabled:opacity-50"
+                            aria-label={`Delete ${product.name}`}
                           >
-                            <Trash2 className="h-4 w-4" />
+                            {isDeletingProduct ? "Deleting…" : <Trash2 className="h-4 w-4" />}
                           </button>
                         </div>
                       </td>
@@ -684,9 +777,18 @@ const AdminProductsPage: React.FC = () => {
 
               {/* Result */}
               {bulkResult && (
-                <div className="mt-3 p-3 bg-green-50 rounded-lg flex items-center gap-2">
-                  <CheckCircle className="h-5 w-5 text-green-500" />
-                  <span className="text-sm text-green-700 font-medium">{bulkResult.created} products created{bulkResult.failed > 0 ? `, ${bulkResult.failed} failed` : ''}.</span>
+                <div className={`mt-3 p-3 rounded-lg ${bulkResult.failed > 0 ? 'bg-amber-50' : 'bg-green-50'}`} role="status">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle className={`h-5 w-5 ${bulkResult.failed > 0 ? 'text-amber-600' : 'text-green-500'}`} />
+                    <span className={`text-sm font-medium ${bulkResult.failed > 0 ? 'text-amber-800' : 'text-green-700'}`}>
+                      {bulkResult.created} products created{bulkResult.failed > 0 ? `, ${bulkResult.failed} failed` : ''}.
+                    </span>
+                  </div>
+                  {bulkResult.errors.length > 0 && (
+                    <ul className="mt-2 list-disc pl-6 text-xs text-amber-800" aria-label="Bulk upload row errors">
+                      {bulkResult.errors.map((message, index) => <li key={`${index}-${message}`}>{message}</li>)}
+                    </ul>
+                  )}
                 </div>
               )}
 
@@ -881,9 +983,10 @@ const AdminProductsPage: React.FC = () => {
                     </button>
                     <button
                       type="submit"
+                      disabled={isUpdatingProduct}
                       className="px-4 py-2 text-sm font-medium text-white bg-blue-600 border border-transparent rounded-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
                     >
-                      Update Product
+                      {isUpdatingProduct ? "Saving…" : "Update Product"}
                     </button>
                   </div>
                 </form>

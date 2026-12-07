@@ -43,6 +43,39 @@ export interface AdminRoute {
   computedAt?: string;
 }
 
+export interface AdminRouteDetail {
+  route: {
+    routeId: string;
+    status: RouteStatus;
+    computedAt?: string | null;
+    assignedAt?: string | null;
+    startedAt?: string | null;
+    completedAt?: string | null;
+    updatedAt?: string | null;
+    deliveryBoyId: string | null;
+    deliveryBoy: { id: string; name: string; phone: string } | null;
+    counts: { total: number; delivered: number; failed: number; pending: number; completed: number };
+    progressPct: number;
+    warehouse: { lat: number; lng: number };
+    isOutlierRoute: boolean;
+    outlierReason: string | null;
+  };
+  orders: Array<{
+    orderId: string;
+    sequence: number | null;
+    status: string;
+    deliveredAt: string | null;
+    invalidLocation: boolean;
+  }>;
+  checkpoints: Array<{
+    orderId: string;
+    sequence: number | null;
+    lat: number;
+    lng: number;
+    status: string;
+  }>;
+}
+
 export const settingsApi = baseApi.injectEndpoints({
   overrideExisting: true,
   endpoints: (builder) => ({
@@ -88,6 +121,9 @@ export const settingsApi = baseApi.injectEndpoints({
     getAdminRoutes: builder.query<{ routes: AdminRoute[] }, void>({
       query: () => ({ url: '/admin/routes', method: 'GET' }),
     }),
+    getAdminRouteDetail: builder.query<AdminRouteDetail, string>({
+      query: (routeId) => ({ url: `/admin/routes/${encodeURIComponent(routeId)}/detail`, method: 'GET' }),
+    }),
     assignRoute: builder.mutation<{ message: string }, { routeId: string; deliveryBoyId: string }>({
       query: ({ routeId, deliveryBoyId }) => ({
         url: `/admin/routes/${routeId}/assign`,
@@ -106,5 +142,6 @@ export const {
   useToggleKillswitchMutation,
   useForceRouteRecomputeMutation,
   useGetAdminRoutesQuery,
+  useGetAdminRouteDetailQuery,
   useAssignRouteMutation,
 } = settingsApi;

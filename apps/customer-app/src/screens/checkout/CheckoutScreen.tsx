@@ -1,13 +1,12 @@
 import { logEvent } from '../../utils/analytics';
 import { useGetSmartCouponsQuery, useValidateCouponMutation } from '../../api/couponsApi';
-import { useGetAddressesQuery } from '../../api/addressesApi';
+import { useGetAddressesQuery, useGetDeliveryQuoteQuery } from '../../api/addressesApi';
 import { useClearCartMutation, useCreateOrderMutation, useVerifyUPIMutation, useLazyGetPaymentStatusQuery } from '../../api/ordersApi';
-import { BusinessRules } from '../../constants/businessRules';
 import { FreeDeliveryBanner } from '../../components/FreeDeliveryBanner';
 import { PAYMENT_ICONS } from '../../constants/paymentIcons';
 import { storage } from '../../utils/storage';
 import { BASE_URL as API_BASE_URL } from '../../api/baseApi';
-import { calculatePriceBreakdown, estimateDeliveryFee, formatPrice } from '../../utils/priceCalculator';
+import { calculatePriceBreakdown, formatPrice } from '../../utils/priceCalculator';
 import { clearCart } from '../../store/slices/cartSlice';
 import type { CartNavigationProp } from '../../navigation/types';
 import type { RootState } from '../../store';
@@ -300,7 +299,22 @@ const CheckoutScreen: React.FC = () => {
 
 
 
-  const deliveryFeeDetails = estimateDeliveryFee(selectedAddress, subtotal);
+  const quoteAddressId = String((selectedAddress as any)?._id || (selectedAddress as any)?.id || '').trim();
+  const {
+    currentData: deliveryQuote,
+    isFetching: isFetchingDeliveryQuote,
+    isError: hasDeliveryQuoteError,
+    refetch: refetchDeliveryQuote,
+  } = useGetDeliveryQuoteQuery(
+    { addressId: quoteAddressId, couponCode: couponDiscount > 0 ? couponCode : undefined },
+    { skip: !quoteAddressId || items.length === 0 }
+  );
+  const hasCurrentDeliveryQuote = Boolean(
+    quoteAddressId && deliveryQuote && !isFetchingDeliveryQuote && !hasDeliveryQuoteError
+  );
+  const deliveryFeeDetails = deliveryQuote || (selectedAddress
+    ? { finalFee: 0, isFreeDelivery: false, requiresAddress: false }
+    : { finalFee: 0, isFreeDelivery: false, requiresAddress: true });
   const breakdown = calculatePriceBreakdown(
     items as any[],
     deliveryFeeDetails,
@@ -364,6 +378,7 @@ const CheckoutScreen: React.FC = () => {
     isLoading ||
     !selectedOptionId ||
     !selectedAddressId ||
+    !hasCurrentDeliveryQuote ||
     hasStockIssues ||
     (selectedOptionId === 'other' && (!upiVpa.trim() || !upiVerified));
 
@@ -453,6 +468,9 @@ const CheckoutScreen: React.FC = () => {
           
           // NFR-004: Log payment failed
           console.log('❌ [Error] Payment failed', { orderId, attempts: attempt, durationMs: duration });
+          await AsyncStorage.removeItem('pendingPaymentOrderId');
+          await AsyncStorage.removeItem('pendingPaymentTimestamp');
+          setPendingPaymentOrderId(null);
           setIsVerifyingPayment(false);
           setLastPayment({ method: 'upi', upiApp: selectedApp });
           setIsRecoveryModalVisible(true);
@@ -507,6 +525,37 @@ const CheckoutScreen: React.FC = () => {
     // Show timeout modal
     setIsTimeoutModalVisible(true);
   };
+
+  // A checkout screen reopened after an app restart must resume checking its
+  // pending Razorpay order before the customer can accidentally create another.
+  useFocusEffect(
+    React.useCallback(() => {
+      let cancelled = false;
+      const resumePendingPayment = async () => {
+        if (inFlightStatusCheckRef.current) return;
+        try {
+          const orderId = await AsyncStorage.getItem('pendingPaymentOrderId');
+          if (!orderId || cancelled) return;
+          const timestamp = await AsyncStorage.getItem('pendingPaymentTimestamp');
+          if (cancelled) return;
+          setPendingPaymentOrderId(orderId);
+          setPendingPaymentError(
+            timestamp && Number.isFinite(Number(timestamp))
+              ? 'We found a payment that still needs confirmation.'
+              : 'We found an order with an unknown payment time. Checking its status.'
+          );
+          inFlightStatusCheckRef.current = true;
+          await pollPaymentStatus(orderId, UPI_APPS.find((app) => app.id === 'other') || UPI_APPS[0]);
+        } catch (error) {
+          console.warn('[Payment] Could not resume pending payment status check', error);
+        } finally {
+          inFlightStatusCheckRef.current = false;
+        }
+      };
+      void resumePendingPayment();
+      return () => { cancelled = true; };
+    }, [getPaymentStatus])
+  );
 
   const handleCodPayment = async () => { 
     try { 
@@ -569,11 +618,22 @@ const CheckoutScreen: React.FC = () => {
     try { 
       setIsPlacingOrder(true);
       
-      // 🔥 CRITICAL: Clear any stale pending payment state before starting new payment
-      // This prevents conflicts with old pending orders and polling loops
-      await AsyncStorage.removeItem('pendingPaymentOrderId');
-      await AsyncStorage.removeItem('pendingPaymentTimestamp');
-      console.log('🧹 [Payment] Cleared stale pending payment state');
+      // Never discard an unresolved payment handle. A previous attempt may
+      // have completed after the SDK returned or while the app was backgrounded.
+      const unresolvedOrderId = await AsyncStorage.getItem('pendingPaymentOrderId');
+      if (unresolvedOrderId) {
+        setPendingPaymentOrderId(unresolvedOrderId);
+        setPendingPaymentError('Checking the status of your previous payment before starting another.');
+        if (!inFlightStatusCheckRef.current) {
+          inFlightStatusCheckRef.current = true;
+          try {
+            await pollPaymentStatus(unresolvedOrderId, selectedApp);
+          } finally {
+            inFlightStatusCheckRef.current = false;
+          }
+        }
+        return;
+      }
       
       // NFR-004: Log checkout started
       console.log('� [Payment] Checkout started', { 
@@ -645,6 +705,7 @@ const CheckoutScreen: React.FC = () => {
       // Step 2: Store pending order for recovery
       await AsyncStorage.setItem('pendingPaymentOrderId', orderId);
       await AsyncStorage.setItem('pendingPaymentTimestamp', Date.now().toString());
+      setPendingPaymentOrderId(orderId);
       
       // Step 3: Save last used app for smart defaults (ELITE UX)
       await saveLastUsedUpiApp(selectedApp.id);
@@ -723,35 +784,33 @@ const CheckoutScreen: React.FC = () => {
       await pollPaymentStatus(orderId, selectedApp);
   
     } catch (error: any) {
-      // NFR-004: Log payment error with FULL details
-      console.error('❌ [Payment] Payment error - FULL DETAILS:', {
-        message: error?.message,
+      // Payment SDK errors can contain identifiers and response details; log
+      // only non-sensitive classification fields.
+      console.error('[Payment] Payment attempt failed', {
         code: error?.code,
-        description: error?.description,
-        response: error?.response?.data,
         status: error?.response?.status,
-        fullError: JSON.stringify(error, null, 2),
       });
       
       // Handle Razorpay-specific errors
       if (error.code === 'PAYMENT_CANCELLED' || error.code === '2') {
-        // User cancelled payment — clear pending order so recovery doesn't pick it up
-        await AsyncStorage.removeItem('pendingPaymentOrderId');
-        await AsyncStorage.removeItem('pendingPaymentTimestamp');
+        // SDK cancellation does not prove the payment failed; retain the order
+        // so a later status check can catch a delayed bank confirmation.
         console.log('🚫 [Payment] User cancelled payment', { app: selectedApp.id });
         logEvent('payment_cancelled', { method: 'upi', app: selectedApp.id });
-        setLastPayment({ method: 'upi', upiApp: selectedApp });
-        setIsRecoveryModalVisible(true);
+        setPendingPaymentError('Checking whether the payment was completed before you cancelled.');
+        const unresolvedOrderId = await AsyncStorage.getItem('pendingPaymentOrderId');
+        if (unresolvedOrderId) {
+          setPendingPaymentOrderId(unresolvedOrderId);
+          await pollPaymentStatus(unresolvedOrderId, selectedApp);
+        } else setIsTimeoutModalVisible(true);
       } else if (error.code === 'NETWORK_ERROR' || error.code === '0') {
-        // Network error — clear pending order (payment didn't complete)
-        await AsyncStorage.removeItem('pendingPaymentOrderId');
-        await AsyncStorage.removeItem('pendingPaymentTimestamp');
+        // Network failure is ambiguous once an order exists. Keep its recovery
+        // handle and let the customer check status instead of starting over.
         console.error('🌐 [Error] Network error during payment', { app: selectedApp.id });
         logEvent('payment_network_error', { method: 'upi', app: selectedApp.id });
-        Alert.alert(
-          'Network Error',
-          'Unable to connect to payment gateway. Please check your internet connection and try again.'
-        );
+        setPendingPaymentError('Payment status could not be checked because the network is unavailable.');
+        if (await AsyncStorage.getItem('pendingPaymentOrderId')) setIsTimeoutModalVisible(true);
+        else Alert.alert('Network Error', 'Unable to connect to payment gateway. Please check your internet connection and try again.');
       } else if (error?.response?.status === 400) {
         // Backend validation error - ORDER CREATION FAILED
         console.error('🔴 [CRITICAL] Order creation failed (400 BAD REQUEST):', {
@@ -799,6 +858,16 @@ const CheckoutScreen: React.FC = () => {
   };
 
   const handlePlaceOrder = async () => {
+    if (!hasCurrentDeliveryQuote) {
+      Alert.alert(
+        'Delivery quote unavailable',
+        isFetchingDeliveryQuote
+          ? 'Please wait while we calculate the delivery fee.'
+          : 'Retry the delivery quote before placing your order.'
+      );
+      return;
+    }
+
     if (lastPayment) {
       const paymentToRetry = { ...lastPayment };
       setLastPayment(null);
@@ -1179,7 +1248,9 @@ const CheckoutScreen: React.FC = () => {
             <View style={styles.appliedCouponPill}>
               <MaterialCommunityIcons name="check-circle" size={16} color="#16a34a" style={{ marginRight: 8 }} />
               <Text style={styles.appliedCouponText}>
-                {couponCode} applied — saving {formatPrice(couponDiscount)}
+                {couponCode} applied. {hasCurrentDeliveryQuote && deliveryQuote
+                  ? `Current savings ${formatPrice(deliveryQuote.discount)}`
+                  : 'Savings will be confirmed after the delivery quote refreshes.'}
               </Text>
               <TouchableOpacity onPress={handleClearCoupon} style={styles.clearCouponBtn}>
                 <MaterialCommunityIcons name="close" size={16} color="#16a34a" />
@@ -1197,7 +1268,9 @@ const CheckoutScreen: React.FC = () => {
           <>
             <View style={styles.totalBar}>
               <Text style={styles.totalLabelBlue}>Total Amount ↓</Text>
-              <Text style={styles.totalValueBlue}>{formatPrice(breakdown.total)}</Text>
+            <Text style={styles.totalValueBlue}>
+              {hasCurrentDeliveryQuote && deliveryQuote ? formatPrice(deliveryQuote.grandTotal) : 'Available after delivery quote'}
+            </Text>
             </View>
 
             {/* Detailed Price Summary */}
@@ -1209,7 +1282,9 @@ const CheckoutScreen: React.FC = () => {
               <MaterialCommunityIcons name="cart-outline" size={16} color="#6b7280" style={{ marginRight: 8 }} />
               <Text style={styles.summaryLabel}>Item Total</Text>
             </View>
-            <Text style={styles.summaryValue}>{formatPrice(breakdown.subtotalBeforeTax)}</Text>
+                <Text style={styles.summaryValue}>{hasCurrentDeliveryQuote && deliveryQuote
+                  ? formatPrice(deliveryQuote.subtotalBeforeTax)
+                  : formatPrice(breakdown.subtotalBeforeTax)}</Text>
           </View>
 
           <View style={styles.summaryRow}>
@@ -1217,7 +1292,9 @@ const CheckoutScreen: React.FC = () => {
               <MaterialCommunityIcons name="percent" size={16} color="#6b7280" style={{ marginRight: 8 }} />
               <Text style={styles.summaryLabel}>GST ({breakdown.gstRate}%)</Text>
             </View>
-            <Text style={styles.summaryValue}>{formatPrice(breakdown.gstAmount)}</Text>
+                <Text style={styles.summaryValue}>{hasCurrentDeliveryQuote && deliveryQuote
+                  ? formatPrice(deliveryQuote.gstAmount)
+                  : 'Available after delivery quote'}</Text>
           </View>
 
           <View style={styles.summaryRow}>
@@ -1225,18 +1302,45 @@ const CheckoutScreen: React.FC = () => {
               <MaterialCommunityIcons name="truck-delivery-outline" size={16} color="#6b7280" style={{ marginRight: 8 }} />
               <Text style={styles.summaryLabel}>Delivery Fee</Text>
             </View>
-            <Text style={[styles.summaryValue, breakdown.isFreeDelivery && { color: '#16a34a' }]}>
-              {breakdown.isFreeDelivery ? 'FREE' : formatPrice(breakdown.deliveryFee)}
+                <Text style={[styles.summaryValue, deliveryQuote?.isFreeDelivery && { color: '#16a34a' }]}>
+              {!selectedAddress
+                ? 'Select an address'
+                : isFetchingDeliveryQuote
+                  ? 'Calculating...'
+                  : hasDeliveryQuoteError
+                    ? 'Quote unavailable'
+                    : !deliveryQuote
+                      ? 'Quote unavailable'
+                    : deliveryQuote?.isFreeDelivery
+                      ? 'FREE'
+                      : formatPrice(deliveryQuote?.finalFee ?? 0)}
             </Text>
           </View>
+          {!hasCurrentDeliveryQuote && (
+            <View style={{ alignItems: 'flex-end', marginBottom: 8 }}>
+              <Text style={{ color: '#92400e', fontSize: 12 }} accessibilityRole="alert">
+                {isFetchingDeliveryQuote ? 'Getting delivery quote…' : 'Delivery quote unavailable.'}
+              </Text>
+              {!isFetchingDeliveryQuote && quoteAddressId !== '' && (
+                <TouchableOpacity onPress={() => { void refetchDeliveryQuote(); }} accessibilityRole="button">
+                  <Text style={{ color: '#92400e', fontSize: 12, textDecorationLine: 'underline' }}>Retry</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
+          {deliveryQuote && hasCurrentDeliveryQuote && (
+            <Text style={{ color: '#6b7280', fontSize: 12, textAlign: 'right' }}>
+              {deliveryQuote.distanceKm.toFixed(1)} km by road
+            </Text>
+          )}
 
-          {breakdown.discount > 0 && (
+          {hasCurrentDeliveryQuote && deliveryQuote && deliveryQuote.discount > 0 && (
             <View style={styles.summaryRow}>
               <View style={styles.summaryLabelRow}>
                 <MaterialCommunityIcons name="tag-outline" size={16} color="#16a34a" style={{ marginRight: 8 }} />
                 <Text style={[styles.summaryLabel, { color: '#16a34a' }]}>Coupon Discount</Text>
               </View>
-              <Text style={[styles.summaryValue, { color: '#16a34a' }]}>-{formatPrice(breakdown.discount)}</Text>
+              <Text style={[styles.summaryValue, { color: '#16a34a' }]}>-{formatPrice(deliveryQuote.discount)}</Text>
             </View>
           )}
 
@@ -1244,12 +1348,16 @@ const CheckoutScreen: React.FC = () => {
 
           <View style={styles.summaryRow}>
             <Text style={styles.totalLabel}>Grand Total</Text>
-            <Text style={styles.totalValue}>{formatPrice(breakdown.total)}</Text>
+            <Text style={styles.totalValue}>
+              {hasCurrentDeliveryQuote && deliveryQuote ? formatPrice(deliveryQuote.grandTotal) : 'Available after delivery quote'}
+            </Text>
           </View>
         </View>
 
         {/* Free Delivery Banner */}
-        <FreeDeliveryBanner cartTotal={subtotal} threshold={BusinessRules.FREE_DELIVERY_THRESHOLD} style={{ marginHorizontal: 16 }} />
+        {hasCurrentDeliveryQuote && deliveryQuote ? (
+          <FreeDeliveryBanner cartTotal={deliveryQuote.qualifyingSubtotal} threshold={deliveryQuote.freeDeliveryThreshold} serverIsFreeDelivery={deliveryQuote.isFreeDelivery} style={{ marginHorizontal: 16 }} />
+        ) : null}
           </>
         )}
 
@@ -1280,7 +1388,9 @@ const CheckoutScreen: React.FC = () => {
       {addresses.length > 0 && selectedOptionId && (
         <View style={styles.stickyBar}>
           <View style={styles.stickyBarLeft}>
-            <Text style={styles.stickyBarTotal}>{formatPrice(breakdown.total)}</Text>
+            <Text style={styles.stickyBarTotal}>
+              {hasCurrentDeliveryQuote && deliveryQuote ? formatPrice(deliveryQuote.grandTotal) : 'Quote unavailable'}
+            </Text>
             {breakdown.discount > 0 && (
               <Text style={styles.stickyBarSaving}>Saving {formatPrice(breakdown.discount)}</Text>
             )}
@@ -1295,7 +1405,9 @@ const CheckoutScreen: React.FC = () => {
               <ActivityIndicator color="white" size="small" />
             ) : (
               <Text style={styles.stickyBarBtnText}>
-                {selectedOptionId === 'cod' ? 'Place Order' : `Pay ${formatPrice(breakdown.total)}`}
+                {!hasCurrentDeliveryQuote
+                  ? isFetchingDeliveryQuote ? 'Getting quote…' : 'Quote unavailable'
+                  : selectedOptionId === 'cod' ? 'Place Order' : `Pay ${formatPrice(deliveryQuote!.grandTotal)}`}
               </Text>
             )}
           </TouchableOpacity>

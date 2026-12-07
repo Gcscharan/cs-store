@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { getPostgresPool } from "../../../postgres/pool";
 import { MediaPurpose, PostgresMediaRepository } from "../repositories/PostgresMediaRepository";
 import { MediaStorageService, MediaValidationError } from "../services/PostgresMediaStorageService";
+import { assertPostgresProductMediaUnreferenced, ProductMediaInUseError } from "../services/productMediaOwnership";
 
 const purposes: MediaPurpose[] = ["product_image", "product_video", "profile_image", "review_image", "delivery_kyc"];
 
@@ -43,7 +44,7 @@ export async function uploadPostgresMedia(req: Request, res: Response): Promise<
       idempotencyKey: req.header("Idempotency-Key") || undefined,
     });
     if (stored.idempotencyConflict) {
-      res.status(409).json({ code: "IDEMPOTENCY_KEY_REUSED", message: "This idempotency key was used for different file content" });
+      res.status(409).json({ code: "IDEMPOTENCY_KEY_REUSED", message: "This idempotency key was already used and cannot be reused" });
       return;
     }
 
@@ -121,9 +122,16 @@ export async function deletePostgresMedia(req: Request, res: Response): Promise<
       res.status(403).json({ code: "MEDIA_ACCESS_DENIED", message: "Media access denied" });
       return;
     }
+    if (media.purpose === "product_image" || media.purpose === "product_video") {
+      await assertPostgresProductMediaUnreferenced(id);
+    }
     await service.softDelete(id);
     res.status(204).end();
-  } catch {
+  } catch (error) {
+    if (error instanceof ProductMediaInUseError) {
+      res.status(409).json({ code: "MEDIA_IN_USE", message: "Remove this media from its product before deleting it" });
+      return;
+    }
     res.status(503).json({ code: "MEDIA_STORAGE_UNAVAILABLE", message: "Media storage is temporarily unavailable" });
   }
 }

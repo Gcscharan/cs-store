@@ -19,6 +19,7 @@ import AdminSettingsScreen from '../screens/admin/AdminSettingsScreen';
 import AdminProfileScreen from '../screens/admin/AdminProfileScreen';
 import AdminPaymentsScreen from '../screens/admin/AdminPaymentsScreen';
 import AdminOpsScreen from '../screens/admin/AdminOpsScreen';
+import AdminInventoryScreen from '../screens/admin/AdminInventoryScreen';
 import AdminProductVersionHistoryScreen from '../screens/admin/AdminProductVersionHistoryScreen';
 import ClusterOrdersScreen from '../screens/admin/ClusterOrdersScreen';
 import SelectDeliveryPartnerScreen from '../screens/admin/SelectDeliveryPartnerScreen';
@@ -60,6 +61,7 @@ export default function AdminNavigator() {
       <Stack.Screen name="AdminProfile" component={AdminProfileScreen} />
       <Stack.Screen name="AdminPayments" component={AdminPaymentsScreen} />
       <Stack.Screen name="AdminOps" component={AdminOpsScreen} />
+      <Stack.Screen name="AdminInventory" component={AdminInventoryScreen} />
       <Stack.Screen name="AdminProductVersionHistory" component={AdminProductVersionHistoryScreen} />
       <Stack.Screen name="ClusterOrders" component={ClusterOrdersScreen} />
       <Stack.Screen name="SelectDeliveryPartner" component={SelectDeliveryPartnerScreen} />

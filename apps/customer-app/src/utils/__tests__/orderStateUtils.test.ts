@@ -31,14 +31,6 @@ describe('Order State Utils', () => {
     confirmedAt: '2024-01-01T00:00:00Z',
   };
 
-  // createOrderListUpdater / updateSingleOrderState DERIVE allowedActions from
-  // status (getAllowedActions('CONFIRMED') === ['PACK','CANCEL'], mirroring the
-  // server). So results from those functions carry the derived actions.
-  const updatedOrder1Derived: OrderLike = {
-    ...updatedOrder1,
-    allowedActions: ['PACK', 'CANCEL'],
-  };
-
   describe('updateOrderInOrdersList', () => {
     it('should replace order with matching ID', () => {
       const orders = [mockOrder1, mockOrder2];
@@ -68,13 +60,25 @@ describe('Order State Utils', () => {
   });
 
   describe('createOrderListUpdater', () => {
+    it('derives fallback actions only when the server omits them', () => {
+      const { allowedActions, ...legacyOrder } = updatedOrder1;
+      expect(createOrderListUpdater(legacyOrder)([mockOrder1])[0].allowedActions).toEqual(['PACK', 'CANCEL']);
+      expect(updateSingleOrderState(mockOrder1, legacyOrder)?.allowedActions).toEqual(['PACK', 'CANCEL']);
+    });
+
+    it('preserves an explicit empty server action list', () => {
+      const restrictedOrder = { ...updatedOrder1, allowedActions: [] };
+      expect(createOrderListUpdater(restrictedOrder)([mockOrder1])[0].allowedActions).toEqual([]);
+      expect(updateSingleOrderState(mockOrder1, restrictedOrder)?.allowedActions).toEqual([]);
+    });
+
     it('should return function that updates order list', () => {
       const updater = createOrderListUpdater(updatedOrder1);
       const orders = [mockOrder1, mockOrder2];
       const result = updater(orders);
       
       expect(result).toHaveLength(2);
-      expect(result[0]).toEqual(updatedOrder1Derived);
+      expect(result[0]).toEqual(updatedOrder1);
       expect(result[1]).toEqual(mockOrder2);
     });
   });
@@ -82,7 +86,7 @@ describe('Order State Utils', () => {
   describe('updateSingleOrderState', () => {
     it('should return updated order when IDs match', () => {
       const result = updateSingleOrderState(mockOrder1, updatedOrder1);
-      expect(result).toEqual(updatedOrder1Derived);
+      expect(result).toEqual(updatedOrder1);
     });
 
     it('should return current order when IDs do not match', () => {
@@ -92,12 +96,12 @@ describe('Order State Utils', () => {
 
     it('should return updated order when current order is null', () => {
       const result = updateSingleOrderState(null, updatedOrder1);
-      expect(result).toEqual(updatedOrder1Derived);
+      expect(result).toEqual(updatedOrder1);
     });
 
     it('should return updated order when current order is undefined', () => {
       const result = updateSingleOrderState(undefined, updatedOrder1);
-      expect(result).toEqual(updatedOrder1Derived);
+      expect(result).toEqual(updatedOrder1);
     });
   });
 });

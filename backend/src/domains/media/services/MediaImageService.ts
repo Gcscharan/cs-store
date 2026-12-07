@@ -1,5 +1,6 @@
 import { CloudinaryProvider } from "../providers/CloudinaryProvider";
 import { ImageVariantUrls, ImageFormats, ProductImage } from "../types/MediaImageTypes";
+import { assertProductMediaUnreferenced } from "./productMediaOwnership";
 
 function buildTransformUrl(publicId: string, transform: string) {
   return `https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME}/image/upload/${transform}/${publicId}`;
@@ -48,11 +49,24 @@ export class MediaImageService {
 
   async uploadBuffersWithVariants(buffers: Buffer[], options?: { folder?: string }): Promise<ProductImage[]> {
     const out: ProductImage[] = [];
-    for (const buf of buffers) {
-      const img = await this.uploadImageWithVariants(buf, options);
-      out.push(img);
+    try {
+      for (const buf of buffers) {
+        const img = await this.uploadImageWithVariants(buf, options);
+        out.push(img);
+      }
+      return out;
+    } catch (error) {
+      const uploadedPublicIds = out
+        .map((image) => image.publicId)
+        .filter((publicId): publicId is string => typeof publicId === "string" && publicId.length > 0);
+      await Promise.allSettled(uploadedPublicIds.map((publicId) => CloudinaryProvider.deleteAsset(publicId)));
+      throw error;
     }
-    return out;
+  }
+
+  async deleteProductImage(publicId: string): Promise<boolean> {
+    await assertProductMediaUnreferenced(publicId, "image");
+    return CloudinaryProvider.deleteAsset(publicId, "image");
   }
 
   // Preserve legacy uploads response: { full, thumb }

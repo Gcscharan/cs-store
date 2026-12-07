@@ -92,7 +92,7 @@ async function geocodeWithGoogle(
   apiKey: string
 ): Promise<GeocodeResult | null> {
   try {
-    logger.info(`🌍 [Google] Geocoding: "${address}"`);
+    logger.info("[Google] Geocoding request started");
 
     const response = await axios.get(
       "https://maps.googleapis.com/maps/api/geocode/json",
@@ -118,14 +118,14 @@ async function geocodeWithGoogle(
 
     // Validate coordinates are within India
     if (lat < 6 || lat > 37 || lng < 68 || lng > 98) {
-      logger.warn(`⚠️ [Google] Coordinates outside India: lat=${lat}, lng=${lng}`);
+      logger.warn("[Google] Geocoding result was outside the supported India bounds");
       return null;
     }
 
     // Extract address components
     const components = parseGoogleAddressComponents(result.address_components);
 
-    logger.info(`✅ [Google] Geocoding successful: lat=${lat}, lng=${lng}`);
+    logger.info("[Google] Geocoding succeeded");
 
     return {
       lat,
@@ -140,7 +140,7 @@ async function geocodeWithGoogle(
       coordsSource: "google",
     };
   } catch (error: any) {
-    logger.error(`❌ [Google] Geocoding error: ${error.message}`);
+    logger.error("[Google] Geocoding failed", { errorCode: error?.code || "UNKNOWN" });
     return null;
   }
 }
@@ -197,7 +197,7 @@ async function geocodeWithNominatim(
 ): Promise<GeocodeResult | null> {
   try {
     const searchQuery = `${addressLine}, ${city}, ${state}, ${pincode}, India`;
-    logger.info(`🌍 [Nominatim] Geocoding: "${searchQuery}"`);
+    logger.info("[Nominatim] Geocoding request started");
 
     const response = await axios.get("https://nominatim.openstreetmap.org/search", {
       params: {
@@ -219,7 +219,7 @@ async function geocodeWithNominatim(
       const lng = parseFloat(result.lon);
 
       if (lat >= 6 && lat <= 37 && lng >= 68 && lng <= 98) {
-        logger.info(`✅ [Nominatim] Geocoding successful: lat=${lat}, lng=${lng}`);
+        logger.info("[Nominatim] Geocoding succeeded");
 
         const address = result.address || {};
 
@@ -240,7 +240,7 @@ async function geocodeWithNominatim(
     logger.warn(`⚠️ [Nominatim] No results found`);
     return null;
   } catch (error: any) {
-    logger.error(`❌ [Nominatim] Geocoding error: ${error.message}`);
+    logger.error("[Nominatim] Geocoding failed", { errorCode: error?.code || "UNKNOWN" });
     return null;
   }
 }
@@ -250,7 +250,7 @@ async function geocodeWithNominatim(
  */
 export async function geocodeByPincode(pincode: string): Promise<GeocodeResult | null> {
   try {
-    logger.info(`🌍 [Pincode] Geocoding: "${pincode}"`);
+    logger.info("[Pincode] Geocoding request started");
 
     // Try Google first
     const apiKey = process.env.GOOGLE_MAPS_API_KEY;
@@ -313,10 +313,10 @@ export async function geocodeByPincode(pincode: string): Promise<GeocodeResult |
       }
     }
 
-    logger.warn(`⚠️ [Pincode] Geocoding failed for: ${pincode}`);
+    logger.warn("[Pincode] Geocoding returned no usable result");
     return null;
   } catch (error: any) {
-    logger.error(`❌ [Pincode] Geocoding error: ${error.message}`);
+    logger.error("[Pincode] Geocoding failed", { errorCode: error?.code || "UNKNOWN" });
     return null;
   }
 }
@@ -388,7 +388,7 @@ async function reverseGeocodeWithGoogle(
   apiKey: string
 ): Promise<ReverseGeocodeResult | null> {
   try {
-    logger.info(`🌍 [Google] Reverse geocoding: ${lat}, ${lng}`);
+    logger.info("[Google] Reverse geocoding request started");
 
     const response = await axios.get(
       "https://maps.googleapis.com/maps/api/geocode/json",
@@ -424,7 +424,7 @@ async function reverseGeocodeWithGoogle(
       coordsSource: "google",
     };
   } catch (error: any) {
-    logger.error(`❌ [Google] Reverse geocoding error: ${error.message}`);
+    logger.error("[Google] Reverse geocoding failed", { errorCode: error?.code || "UNKNOWN" });
     return null;
   }
 }
@@ -437,7 +437,7 @@ async function reverseGeocodeWithNominatim(
   lng: number
 ): Promise<ReverseGeocodeResult | null> {
   try {
-    logger.info(`🌍 [Nominatim] Reverse geocoding: ${lat}, ${lng}`);
+    logger.info("[Nominatim] Reverse geocoding request started");
 
     const response = await axios.get(
       "https://nominatim.openstreetmap.org/reverse",
@@ -474,7 +474,7 @@ async function reverseGeocodeWithNominatim(
 
     return null;
   } catch (error: any) {
-    logger.error(`❌ [Nominatim] Reverse geocoding error: ${error.message}`);
+    logger.error("[Nominatim] Reverse geocoding failed", { errorCode: error?.code || "UNKNOWN" });
     return null;
   }
 }

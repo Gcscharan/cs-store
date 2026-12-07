@@ -6,6 +6,12 @@ export interface CartItem {
   price: number;
   quantity: number;
   image: string; // Store thumbnail for cart display
+  /** Backend-derived availability. Physical stock remains distinct from reserved units. */
+  stock?: number;
+  reservedStock?: number;
+  availableStock?: number;
+  isOutOfStock?: boolean;
+  hasInsufficientStock?: boolean;
 }
 
 interface CartState {
@@ -20,6 +26,9 @@ const initialState: CartState = {
   total: 0,
   itemCount: 0,
 };
+
+const countCartUnits = (items: CartItem[]) =>
+  items.reduce((total, item) => total + Math.max(0, Number(item.quantity) || 0), 0);
 
 const cartSlice = createSlice({
   name: "cart",
@@ -38,7 +47,7 @@ const cartSlice = createSlice({
         (sum, item) => sum + item.price * item.quantity,
         0
       );
-      state.itemCount = state.items.length;
+      state.itemCount = countCartUnits(state.items);
     },
     removeFromCart: (state, action: PayloadAction<string>) => {
       state.items = state.items.filter((item) => item.id !== action.payload);
@@ -46,7 +55,7 @@ const cartSlice = createSlice({
         (sum, item) => sum + item.price * item.quantity,
         0
       );
-      state.itemCount = state.items.length;
+      state.itemCount = countCartUnits(state.items);
     },
     updateCartItem: (
       state,
@@ -59,7 +68,7 @@ const cartSlice = createSlice({
           (sum, item) => sum + item.price * item.quantity,
           0
         );
-        state.itemCount = state.items.length;
+        state.itemCount = countCartUnits(state.items);
       }
     },
     clearCart: (state) => {
@@ -78,7 +87,7 @@ const cartSlice = createSlice({
       console.log("🛒 setCart action called with:", action.payload);
       state.items = action.payload.items;
       state.total = action.payload.total;
-      state.itemCount = action.payload.items.length;
+      state.itemCount = countCartUnits(state.items);
     },
     clearCartOnLogout: (state) => {
       state.items = [];

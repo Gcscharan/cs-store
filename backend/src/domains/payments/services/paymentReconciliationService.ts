@@ -1,9 +1,11 @@
-import mongoose from "mongoose";
 import Razorpay from "razorpay";
+import crypto from "crypto";
 import { Order } from "../../../models/Order";
 import { PaymentIntent } from "../models/PaymentIntent";
 import { processRazorpayWebhook } from "./webhookProcessor";
 import { logger, capturePaymentError } from "../../../utils/logger";
+import { assertAllowedTransition } from "./paymentIntentStateMachine";
+import type { PaymentIntentStatus } from "../types";
 
 const RECONCILIATION_INTERVAL_MS = 5 * 60_000; // 5 minutes
 const ORDER_AGE_THRESHOLD_MS = 5 * 60_000; // 5 minutes
@@ -78,42 +80,42 @@ function buildSyntheticCapturedWebhook(args: {
   amountPaise: number; // actual amount from Razorpay — required for amount validation
 }): { rawBody: Buffer; headers: Record<string, any> } {
   const occurredAt = args.capturedAt || new Date();
+  const paymentId = String(
+    args.razorpayPaymentId || `reconciliation_${args.gatewayOrderId}_${occurredAt.getTime()}`
+  );
   const payload = {
-    type: "PAYMENT_CAPTURED",
-    gatewayEventId: String(args.razorpayPaymentId || `reconciliation_${args.gatewayOrderId}_${occurredAt.getTime()}`),
-    gatewayOrderId: args.gatewayOrderId,
-    occurredAt: occurredAt.toISOString(),
-    amount: args.amountPaise, // must match order.totalAmount * 100 for the guard to pass
-    currency: "INR",
-    rawEvent: {
-      payload: {
-        payment: {
-          entity: {
-            id: String(
-              args.razorpayPaymentId || `reconciliation_${args.gatewayOrderId}_${occurredAt.getTime()}`
-            ),
-            order_id: args.gatewayOrderId,
-            status: "captured",
-            amount: args.amountPaise,
-            created_at: Math.floor(occurredAt.getTime() / 1000),
-            notes: {},
-          },
+    id: `evt_reconciliation_${paymentId}`,
+    event: "payment.captured",
+    created_at: Math.floor(occurredAt.getTime() / 1000),
+    payload: {
+      payment: {
+        entity: {
+          id: paymentId,
+          order_id: args.gatewayOrderId,
+          status: "captured",
+          amount: args.amountPaise, // must match order.totalAmount * 100 for the guard to pass
+          currency: "INR",
+          created_at: Math.floor(occurredAt.getTime() / 1000),
+          notes: {},
         },
-        order: {
-          entity: {
-            id: args.gatewayOrderId,
-            notes: {},
-          },
+      },
+      order: {
+        entity: {
+          id: args.gatewayOrderId,
+          notes: {},
         },
       },
     },
   };
 
+  const rawBody = Buffer.from(JSON.stringify(payload), "utf8");
+  const webhookSecret = String(process.env.RAZORPAY_WEBHOOK_SECRET || "").trim();
+  const signature = crypto.createHmac("sha256", webhookSecret).update(rawBody).digest("hex");
+
   return {
-    rawBody: Buffer.from(JSON.stringify(payload), "utf8"),
+    rawBody,
     headers: {
-      "x-razorpay-signature": "reconciliation-bypass",
-      "x-internal-reconciliation": "true",
+      "x-razorpay-signature": signature,
     },
   };
 }
@@ -209,88 +211,42 @@ export async function runReconciliationScanOnce(args?: { now?: Date }): Promise<
           paymentId: paymentInfo.paymentId,
         });
 
-        // CRITICAL: Commit inventory BEFORE finalization
-        // Start a transaction to ensure inventory commit and finalization are atomic
-        const session = await mongoose.startSession();
-        try {
-          await session.withTransaction(async () => {
-            // Fetch order items for inventory commit
-            const orderDoc = await Order.findById(orderId)
-              .select("items")
-              .session(session);
-            
-            if (orderDoc) {
-              const orderItems = Array.isArray((orderDoc as any).items) ? ((orderDoc as any).items as any[]) : [];
-              const items = orderItems.map((it: any) => ({
-                productId: it.productId,
-                qty: Number(it.qty ?? it.quantity ?? 0),
-              }));
+        // The canonical webhook processor owns the single transaction that
+        // commits reservations, appends the ledger entry, transitions the
+        // PaymentIntent, and finalizes the order. Committing inventory here
+        // first would create a second, independent transaction boundary.
+        const synthetic = buildSyntheticCapturedWebhook({
+          gatewayOrderId,
+          razorpayPaymentId: paymentInfo.paymentId,
+          capturedAt: paymentInfo.capturedAt,
+          amountPaise: paymentInfo.amountPaise ?? 0,
+        });
 
-              if (items.length > 0) {
-                const { inventoryReservationService } = await import('../../orders/services/inventoryReservationService');
-                const { InventoryReservation } = await import('../../../models/InventoryReservation');
-                
-                await inventoryReservationService.reserveForOrder({
-                  session,
-                  orderId: new mongoose.Types.ObjectId(orderId),
-                  ttlMs: 30 * 60_000,
-                  items,
-                });
+        const out = await processRazorpayWebhook({
+          rawBody: synthetic.rawBody,
+          headers: synthetic.headers,
+        });
 
-                const res = await inventoryReservationService.commitReservationsForOrder({
-                  session,
-                  orderId: new mongoose.Types.ObjectId(orderId),
-                });
+        if (out.ok) {
+          // Keep scan timestamp consistent even if the internal webhook path
+          // already updated the intent status.
+          await PaymentIntent.updateOne(
+            { _id: intent._id },
+            { $set: { lastScannedAt: new Date(now) } }
+          );
 
-                if (!res.committed) {
-                  // Either already committed, or missing reservations
-                  const committedCount = await InventoryReservation.countDocuments({
-                    orderId: new mongoose.Types.ObjectId(orderId),
-                    status: "COMMITTED",
-                  }).session(session);
-                  if (Number(committedCount || 0) === 0) {
-                    throw new Error("Inventory commit missing for paid order");
-                  }
-                }
-              }
-            }
-
-            // Build synthetic webhook and process it
-            const synthetic = buildSyntheticCapturedWebhook({
-              gatewayOrderId,
-              razorpayPaymentId: paymentInfo.paymentId,
-              capturedAt: paymentInfo.capturedAt,
-              amountPaise: paymentInfo.amountPaise ?? 0,
-            });
-
-            const out = await processRazorpayWebhook({
-              rawBody: synthetic.rawBody,
-              headers: synthetic.headers,
-            });
-
-            if (out.ok) {
-              // Keep scan timestamp consistent even if the internal webhook path already updated intent status.
-              await PaymentIntent.updateOne(
-                { _id: intent._id },
-                { $set: { lastScannedAt: new Date(now) } }
-              );
-
-              counts.reconciled_success += 1;
-              logger.info("reconciled_success: Order marked PAID via reconciliation", {
-                orderId,
-                gatewayOrderId,
-              });
-            } else {
-              counts.errors += 1;
-              capturePaymentError("reconciliation_error: Synthetic webhook processing failed", new Error(out.message), {
-                orderId,
-                gatewayOrderId,
-                statusCode: out.statusCode,
-              });
-            }
+          counts.reconciled_success += 1;
+          logger.info("reconciled_success: Order marked PAID via reconciliation", {
+            orderId,
+            gatewayOrderId,
           });
-        } finally {
-          session.endSession();
+        } else {
+          counts.errors += 1;
+          capturePaymentError("reconciliation_error: Synthetic webhook processing failed", new Error(out.message), {
+            orderId,
+            gatewayOrderId,
+            statusCode: out.statusCode,
+          });
         }
       } else if (paymentInfo.status === "failed") {
         // Payment failed at gateway — transition PI to FAILED using versioned update
@@ -309,8 +265,9 @@ export async function runReconciliationScanOnce(args?: { now?: Date }): Promise<
           const currentStatus = String((currentIntent as any).status || "").toUpperCase();
           // Only transition if not already in a terminal state
           if (!['CAPTURED', 'FAILED', 'CANCELLED', 'EXPIRED'].includes(currentStatus)) {
+            assertAllowedTransition(currentStatus as PaymentIntentStatus, "FAILED");
             await PaymentIntent.updateOne(
-              { _id: (currentIntent as any)._id, version: (currentIntent as any).version ?? 0 },
+              { _id: (currentIntent as any)._id, version: (currentIntent as any).version ?? 0, status: currentStatus },
               {
                 $set: { status: 'FAILED', paymentState: 'FAILED', lastScannedAt: new Date(now) },
                 $inc: { version: 1 },

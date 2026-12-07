@@ -192,6 +192,13 @@ describe("financeHealthService", () => {
     } catch {
       // ignore
     }
+    // Simulate pre-index legacy/corrupt data. Current writes also have a
+    // partial uniqueness constraint on one CAPTURE per payment intent.
+    try {
+      await LedgerEntry.collection.dropIndex("paymentIntentId_1_eventType_1");
+    } catch {
+      // ignore
+    }
 
     await LedgerEntry.collection.insertMany([
       {

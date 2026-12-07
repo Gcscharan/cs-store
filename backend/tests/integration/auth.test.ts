@@ -1,4 +1,16 @@
 import request from "supertest";
+// Exercise these route/controller contracts without pretending PostgreSQL is
+// available: only registered Mongo fixture IDs resolve in this suite.
+jest.mock("../../src/postgres/identityRepository", () => ({
+  IdentityRepository: class {
+    async findById(id: string) {
+      return require("../helpers/mongoIdentityFixtureStore").getMongoIdentityFixture(id);
+    }
+  },
+}));
+jest.mock("../../src/domains/identity/services/accountDeletionService", () => ({
+  deleteAccountAcrossStores: jest.fn(async (userId: string, options: unknown) => ({ userId, options })),
+}));
 import app from "../../src/app";
 import { createTestUser, createTestAdmin, getAuthHeaders, getAuthHeadersForAdmin } from "../helpers/auth";
 import mongoose from "mongoose";
@@ -8,7 +20,7 @@ describe("Authentication Endpoints", () => {
     await mongoose.connection.close();
   });
   describe("POST /api/auth/signup", () => {
-    it("should signup a new user successfully", async () => {
+    it("requires a verified signup OTP before creating a user", async () => {
       const userData = {
         name: "John Doe",
         email: "john@example.com",
@@ -19,16 +31,16 @@ describe("Authentication Endpoints", () => {
       const response = await request(app)
         .post("/api/auth/signup")
         .send(userData)
-        .expect(201);
+        .expect(409);
 
-      expect(response.body).toHaveProperty("message", "User created successfully");
-      expect(response.body).toHaveProperty("user");
-      expect(response.body.user.email).toBe(userData.email);
-      expect(response.body.user).not.toHaveProperty("password");
+      expect(response.body).toHaveProperty("error", "PHONE_VERIFICATION_REQUIRED");
+      expect(response.body).toHaveProperty("message", "Verify the phone number with a signup OTP before creating the account.");
     });
 
     it("should not signup user with duplicate email", async () => {
       await createTestUser({ email: "john@example.com" });
+      const Otp = (await import("../../src/models/Otp")).default;
+      await Otp.create({ phone: "9876543211", type: "signup", otp: "123456", isUsed: true, expiresAt: new Date(Date.now() + 60_000) });
 
       const userData = {
         name: "John Doe",
@@ -47,6 +59,8 @@ describe("Authentication Endpoints", () => {
 
     it("should not signup user with duplicate phone", async () => {
       await createTestUser({ phone: "9876543210" });
+      const Otp = (await import("../../src/models/Otp")).default;
+      await Otp.create({ phone: "9876543210", type: "signup", otp: "123456", isUsed: true, expiresAt: new Date(Date.now() + 60_000) });
 
       const userData = {
         name: "John Doe",
@@ -147,7 +161,17 @@ describe("Authentication Endpoints", () => {
         .expect(200);
 
       expect(response.body).toHaveProperty("accessToken");
-      expect(response.body).toHaveProperty("message");
+      expect(response.body).toHaveProperty("message", "Token refreshed");
+      expect(response.body.refreshToken).toEqual(expect.any(String));
+      expect(response.body.refreshToken).not.toBe(refreshToken);
+
+      // Rotation must revoke the presented token; it cannot mint another
+      // session when replayed.
+      const replay = await request(app)
+        .post("/api/auth/refresh")
+        .send({ refreshToken })
+        .expect(401);
+      expect(replay.body.message).toMatch(/already used|revoked/i);
     });
 
     it("should not refresh with invalid refresh token", async () => {
@@ -203,7 +227,10 @@ describe("Authentication Endpoints", () => {
     beforeEach(async () => {
       user = await createTestUser({
         name: "",
-        phone: "",
+        // The Mongo User schema requires a phone even for an incomplete
+        // profile. Leave the name incomplete and submit the profile phone in
+        // the endpoint request instead of creating an invalid fixture.
+        phone: "6000000001",
       });
       authHeaders = getAuthHeaders(user);
     });
@@ -316,7 +343,7 @@ describe("Authentication Endpoints", () => {
     let authHeaders: any;
 
     beforeEach(async () => {
-      user = await createTestUser();
+      user = await createTestUser({ email: "profile@example.com" });
       authHeaders = getAuthHeaders(user);
     });
 
@@ -355,7 +382,11 @@ describe("Authentication Endpoints", () => {
         .set(authHeaders)
         .expect(200);
 
-      expect(response.body).toHaveProperty("message", "Account deleted successfully");
+      expect(response.body).toHaveProperty("message", "Account deactivated successfully");
+      const { deleteAccountAcrossStores } = require("../../src/domains/identity/services/accountDeletionService");
+      expect(deleteAccountAcrossStores).toHaveBeenCalledWith(String(user._id), expect.objectContaining({
+        accessToken: expect.any(String),
+      }));
     });
 
     it("should not delete account without authentication", async () => {

@@ -8,7 +8,8 @@ export const generateOTP = (): string => {
 
 // Whether to use mock (console-only) OTP delivery.
 // Real SMS is sent only when MOCK_OTP is explicitly NOT "true".
-const isMockMode = (): boolean => process.env.MOCK_OTP === "true";
+const isMockMode = (): boolean =>
+  process.env.NODE_ENV === "development" && process.env.MOCK_OTP === "true";
 
 /**
  * Extract a 10-digit Indian mobile number from any supported phone format.
@@ -136,12 +137,10 @@ export const sendSMS = async (
   const otp = otpMatch ? otpMatch[1] : "N/A";
 
   if (isMockMode()) {
-    logger.info(`\n${'='.repeat(60)}`);
-    logger.info(`🔢 OTP GENERATED (MOCK MODE)`);
-    logger.info(`📱 Phone: ${phone}`);
-    logger.info(`🔑 OTP: ${otp}`);
-    logger.info(`📧 Full Message: ${message}`);
-    logger.info(`${'='.repeat(60)}\n`);
+    logger.info("[MOCK OTP] SMS code generated", {
+      phoneLast4: String(phone).replace(/\D/g, "").slice(-4),
+      otp,
+    });
     return true;
   }
 

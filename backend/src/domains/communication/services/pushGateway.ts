@@ -148,8 +148,8 @@ async function getUserPushTokens(userId: string): Promise<string[]> {
       if (row?.token) tokens.add(String(row.token));
     }
   } catch (err) {
-    logger.warn(`[PushGateway] Failed to read device registry for ${userId}, falling back to legacy token`, {
-      error: err instanceof Error ? err.message : String(err),
+    logger.warn("[PushGateway] Device registry read failed; using legacy token fallback", {
+      errorClass: err instanceof Error ? err.name : "UnknownError",
     });
   }
 
@@ -174,7 +174,7 @@ export async function sendPush(message: PushMessage): Promise<void> {
   const tokens = await getUserPushTokens(message.userId);
 
   if (tokens.length === 0) {
-    logger.debug(`[PushGateway] User ${message.userId} has no push tokens, skipping`);
+    logger.debug("[PushGateway] Push skipped because recipient has no registered tokens");
     return;
   }
 
@@ -324,9 +324,8 @@ async function sendBatchWithRetry(batch: QueuedPush[], attempt: number): Promise
     // Process individual ticket results
     await processTickets(batch, result.data);
   } catch (err) {
-    const errorMsg = err instanceof Error ? err.message : String(err);
     logger.error("[PushGateway] Error sending batch to Expo API", {
-      error: errorMsg,
+      errorClass: err instanceof Error ? err.name : "UnknownError",
       batchSize: batch.length,
     });
 
@@ -354,7 +353,6 @@ async function processTickets(batch: QueuedPush[], tickets: ExpoPushTicket[]): P
 
     if (ticket.status === "ok") {
       logger.info(`[PushGateway] Push sent successfully`, {
-        userId: item.userId,
         ticketId: ticket.id,
       });
 
@@ -391,7 +389,7 @@ async function processTickets(batch: QueuedPush[], tickets: ExpoPushTicket[]): P
       if (errorType === "DeviceNotRegistered") {
         // Token is invalid — remove only THIS device token (not all the user's devices)
         await cleanupInvalidToken(item.userId, item.message.to);
-        logger.warn(`[PushGateway] DeviceNotRegistered — token removed for user ${item.userId}`);
+        logger.warn("[PushGateway] Invalid device token removed");
 
         // Update lifecycle to 'failed'
         if (item.notificationId) {
@@ -401,8 +399,7 @@ async function processTickets(batch: QueuedPush[], tickets: ExpoPushTicket[]): P
         item.resolve(); // Don't reject, since we handled the invalid token gracefully
       } else {
         logger.error(`[PushGateway] Push ticket error`, {
-          userId: item.userId,
-          error: ticket.message,
+          errorClass: "ExpoTicketError",
           errorType,
         });
 
@@ -438,15 +435,15 @@ async function cleanupInvalidToken(userId: string, token?: string): Promise<void
         { _id: userId, expoPushToken: token },
         { $unset: { expoPushToken: 1 } }
       );
-      logger.info(`[PushGateway] Removed invalid device token for user ${userId}`);
+      logger.info("[PushGateway] Removed invalid device token");
     } else {
       // No token context — fall back to clearing the legacy field only.
       await User.findByIdAndUpdate(userId, { $unset: { expoPushToken: 1 } });
-      logger.info(`[PushGateway] Removed legacy expoPushToken for user ${userId}`);
+      logger.info("[PushGateway] Removed invalid legacy device token");
     }
   } catch (err) {
-    logger.error(`[PushGateway] Failed to remove invalid token for user ${userId}`, {
-      error: err instanceof Error ? err.message : String(err),
+    logger.error("[PushGateway] Failed to remove invalid device token", {
+      errorClass: err instanceof Error ? err.name : "UnknownError",
     });
   }
 }

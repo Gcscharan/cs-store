@@ -20,7 +20,10 @@ import {
 // Import search routes
 import searchRoutes from "./search";
 
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { files: 5, fileSize: 500 * 1024 },
+});
 const router = express.Router();
 
 // ------------------------------------

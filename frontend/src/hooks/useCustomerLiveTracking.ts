@@ -47,6 +47,7 @@ export const useCustomerLiveTracking = (params: Params) => {
 
   const [isConnected, setIsConnected] = useState(false);
   const [location, setLocation] = useState<CustomerLiveLocation | null>(null);
+  const [locationOrderId, setLocationOrderId] = useState<string | null>(null);
   const [lastUpdatedAgo, setLastUpdatedAgo] = useState<string>("");
 
   // Check if tracking should stop
@@ -125,14 +126,16 @@ export const useCustomerLiveTracking = (params: Params) => {
 
     // Handle location updates
     const onLocation = (p: LocationUpdatePayload) => {
-      if (!p?.riderLat || !p?.riderLng) return;
+      const riderLat = Number(p?.riderLat);
+      const riderLng = Number(p?.riderLng);
+      if (p?.riderLat == null || p?.riderLng == null || !Number.isFinite(riderLat) || !Number.isFinite(riderLng) || Math.abs(riderLat) > 90 || Math.abs(riderLng) > 180) return;
 
       const receivedAt = Date.now();
       lastReceiveAtRef.current = receivedAt;
 
       const next: CustomerLiveLocation = {
-        riderLat: Number(p.riderLat),
-        riderLng: Number(p.riderLng),
+        riderLat,
+        riderLng,
         etaMinutes: Number(p.etaMinutes) || 0,
         distanceRemainingM: Number(p.distanceRemainingM) || 0,
         lastUpdated: p.lastUpdated || new Date(receivedAt).toISOString(),
@@ -141,6 +144,7 @@ export const useCustomerLiveTracking = (params: Params) => {
 
       locationRef.current = next;
       setLocation(next);
+      setLocationOrderId(orderId);
 
       // Stop polling if we're getting socket updates
       stopPollingFallback();
@@ -182,11 +186,12 @@ export const useCustomerLiveTracking = (params: Params) => {
     if (!orderId) return;
 
     let aborted = false;
+    let inFlight = false;
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
     const abortController = new AbortController();
 
     const poll = async () => {
-      if (aborted) return;
+      if (aborted || inFlight) return;
       
       // Stop polling if page is hidden
       if (document.visibilityState === 'hidden') {
@@ -194,6 +199,7 @@ export const useCustomerLiveTracking = (params: Params) => {
         return;
       }
 
+      inFlight = true;
       try {
         const token = localStorage.getItem("accessToken");
         const response = await fetch(`/api/orders/${orderId}/tracking`, {
@@ -218,8 +224,11 @@ export const useCustomerLiveTracking = (params: Params) => {
               stale: false,
             };
 
-            locationRef.current = next;
-            setLocation(next);
+            if (data.location.riderLat != null && data.location.riderLng != null && Number.isFinite(next.riderLat) && Number.isFinite(next.riderLng) && Math.abs(next.riderLat) <= 90 && Math.abs(next.riderLng) <= 180) {
+              locationRef.current = next;
+              setLocation(next);
+              setLocationOrderId(orderId);
+            }
           }
         }
       } catch (error: any) {
@@ -227,6 +236,8 @@ export const useCustomerLiveTracking = (params: Params) => {
           return; // Expected on cleanup
         }
         console.error("[CustomerTracking] Polling error:", error);
+      } finally {
+        inFlight = false;
       }
 
       // Schedule next poll only after current one completes
@@ -242,6 +253,8 @@ export const useCustomerLiveTracking = (params: Params) => {
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible' && !aborted) {
         // Resume polling immediately when page becomes visible
+        if (timeoutId) clearTimeout(timeoutId);
+        timeoutId = null;
         poll();
       }
     };
@@ -278,8 +291,15 @@ export const useCustomerLiveTracking = (params: Params) => {
         const age = Date.now() - new Date(parsed.lastUpdated).getTime();
         // Only use if less than 5 minutes old
         if (age < 5 * 60 * 1000) {
-          locationRef.current = { ...parsed, stale: age > staleAfterMs };
-          setLocation(locationRef.current);
+          const riderLat = Number(parsed?.riderLat);
+          const riderLng = Number(parsed?.riderLng);
+          if (parsed?.riderLat != null && parsed?.riderLng != null && Number.isFinite(riderLat) && Number.isFinite(riderLng) && Math.abs(riderLat) <= 90 && Math.abs(riderLng) <= 180) {
+            locationRef.current = { ...parsed, riderLat, riderLng, stale: age > staleAfterMs };
+            setLocation(locationRef.current);
+            setLocationOrderId(orderId);
+          } else {
+            sessionStorage.removeItem(`tracking:${orderId}`);
+          }
         }
       }
     } catch {
@@ -299,7 +319,7 @@ export const useCustomerLiveTracking = (params: Params) => {
 
   return {
     isConnected,
-    location,
+    location: enabled && !shouldStopTracking && locationOrderId === orderId ? location : null,
     lastUpdatedAgo,
     shouldStopTracking,
   };

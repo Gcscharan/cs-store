@@ -3,24 +3,24 @@ import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Dimensions
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Colors } from '../../constants/colors';
 import { logEvent } from '../../utils/analytics';
-import { useGetAdminRoutesQuery, AdminRoute } from '../../api/settingsApi';
+import { useGetAdminRouteDetailQuery } from '../../api/settingsApi';
 import { ErrorState } from '../../components/common/ErrorState';
 
 const { width } = Dimensions.get('window');
 
 export default function AdminRouteMapScreen({ route, navigation }: any) {
   const routeId = route?.params?.routeId || '';
-  const { data, isLoading, error, refetch } = useGetAdminRoutesQuery();
+  const { data, isLoading, error, refetch } = useGetAdminRouteDetailQuery(routeId, { skip: !routeId });
 
   useEffect(() => { logEvent('screen_view', { screen: 'AdminRouteMap', routeId }); }, []);
 
-  const r: AdminRoute | undefined = data?.routes?.find((r: AdminRoute) => r.routeId === routeId);
+  const r = data?.route;
 
   if (isLoading) return <SafeAreaView style={s.container}><View style={s.center}><ActivityIndicator size="large" color={Colors.primary} /></View></SafeAreaView>;
   if (error) return <SafeAreaView style={s.container}><ErrorState message="Failed to load route" onRetry={refetch} screenName="AdminRouteMap" /></SafeAreaView>;
   if (!r) return <SafeAreaView style={s.container}><View style={s.center}><Text style={s.noData}>Route not found</Text></View></SafeAreaView>;
 
-  const stops = (r.routePath || []).filter(x => x.toUpperCase() !== 'WAREHOUSE');
+  const stops = data?.orders || [];
 
   return (
     <SafeAreaView style={s.container}>
@@ -43,7 +43,7 @@ export default function AdminRouteMapScreen({ route, navigation }: any) {
         <View style={s.mapInfo}>
           <Text style={[s.mapInfoText, { marginRight: 16 }]}>Route: {r.routeId.slice(0, 12)}…</Text>
           <Text style={[s.mapInfoText, { marginRight: 16 }]}>Stops: {stops.length}</Text>
-          <Text style={s.mapInfoText}>Distance: {(r.totalDistanceKm || 0).toFixed(1)} km</Text>
+          <Text style={s.mapInfoText}>Progress: {r.progressPct}%</Text>
         </View>
       </View>
 
@@ -57,11 +57,11 @@ export default function AdminRouteMapScreen({ route, navigation }: any) {
             <View style={s.stopLine} />
             <Text style={s.stopLabel}>🏭 Warehouse (Start)</Text>
           </View>
-          {stops.map((id, i) => (
-            <View key={i} style={s.stopItem}>
+          {stops.map((stop, i) => (
+            <View key={stop.orderId} style={s.stopItem}>
               <View style={[s.stopDot, i === stops.length - 1 ? { backgroundColor: Colors.error } : {}]} />
               {i < stops.length - 1 && <View style={s.stopLine} />}
-              <Text style={s.stopLabel}>📍 Stop {i + 1}: {id.slice(0, 10)}…</Text>
+              <Text style={s.stopLabel}>📍 Stop {stop.sequence ?? i + 1}: {stop.orderId.slice(0, 10)}… · {stop.status}</Text>
             </View>
           ))}
         </View>

@@ -54,7 +54,7 @@ describe("Phase 5 admin incident APIs", () => {
 
     // Close as false positive to exercise metrics + MTTR
     await request(app)
-      .post(`/admin/tracking/incidents/${anyIncidentId}/close`)
+      .post(`/api/admin/tracking/incidents/${anyIncidentId}/close`)
       .set(headers)
       .send({ reason: "false_positive:test" })
       .expect(200);
@@ -68,10 +68,10 @@ describe("Phase 5 admin incident APIs", () => {
     await redisClient.set(`ops:role:${String(admin._id)}`, "OPS_VIEWER");
 
     await request(app)
-      .post(`/admin/tracking/incidents/${anyIncidentId}/ack`)
+      .post(`/api/admin/tracking/incidents/${anyIncidentId}/ack`)
       .set(headers)
       .expect(403);
 
-    await request(app).get(`/admin/tracking/incidents/${anyIncidentId}`).set(headers).expect(200);
+    await request(app).get(`/api/admin/tracking/incidents/${anyIncidentId}`).set(headers).expect(200);
   });
 });

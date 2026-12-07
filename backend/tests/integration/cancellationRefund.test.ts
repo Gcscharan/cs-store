@@ -2,6 +2,22 @@ import crypto from "crypto";
 import request from "supertest";
 import mongoose from "mongoose";
 
+// Orders require a Google road-distance quote. Keep the test deterministic and
+// local while exercising the real quote, serviceability, fee, and refund paths.
+jest.mock("../../src/utils/distanceCalculator", () => {
+  const actual = jest.requireActual("../../src/utils/distanceCalculator");
+  return {
+    ...actual,
+    getGoogleRouteDistance: jest.fn(async () => ({
+      distanceMeters: 1500,
+      distanceKm: 1.5,
+      durationSeconds: 300,
+      durationMinutes: 5,
+      source: "google",
+    })),
+  };
+});
+
 import app from "../../src/app";
 import { User } from "../../src/models/User";
 import { Product } from "../../src/models/Product";
@@ -52,6 +68,7 @@ jest.mock("../../src/domains/payments/adapters/RazorpayAdapter", () => {
           gateway: "RAZORPAY",
           type: "PAYMENT_CAPTURED",
           gatewayEventId: String(payment?.id || ""),
+          gatewayPaymentId: String(payment?.id || ""),
           gatewayOrderId: String(payment?.order_id || "") || undefined,
           amount: Number(payment?.amount || 0) / 100,
           currency: String(payment?.currency || "INR"),
@@ -104,8 +121,8 @@ describe("Journey 5: Cancellation → Inventory Restore → Refund → Ledger co
 
     const { Pincode } = await import("../../src/models/Pincode");
     await Pincode.findOneAndUpdate(
-      { pincode: "500001" },
-      { pincode: "500001", state: "Telangana", district: "Hyderabad", taluka: "Hyderabad" },
+      { pincode: "521235" },
+      { pincode: "521235", state: "Andhra Pradesh", district: "Nandigama", taluka: "Nandigama" },
       { upsert: true }
     );
 
@@ -116,9 +133,9 @@ describe("Journey 5: Cancellation → Inventory Restore → Refund → Ledger co
           addresses: [
             {
               name: "J5 Customer", phone: "9876543210", label: "Home",
-              addressLine: "123 St", city: "Hyderabad", state: "Telangana",
-              pincode: "500001", postal_district: "Hyderabad", admin_district: "Hyderabad",
-              lat: 17.385, lng: 78.4867, isDefault: true, isGeocoded: true, coordsSource: "saved",
+              addressLine: "123 St", city: "Nandigama", state: "Andhra Pradesh",
+              pincode: "521235", postal_district: "Nandigama", admin_district: "Nandigama",
+              lat: 17.0956, lng: 80.6089, isDefault: true, isGeocoded: true, coordsSource: "saved",
             },
           ],
         },
@@ -177,6 +194,8 @@ describe("Journey 5: Cancellation → Inventory Restore → Refund → Ledger co
     const productAfterPay: any = await Product.findById(product._id).select("stock reservedStock").lean();
     expect(Number(productAfterPay.stock)).toBe(initialStock - orderedQty);
 
+    const stateBeforeCancel: any = await Order.findById(orderId).select("orderStatus").lean();
+
     // Admin cancels the paid+confirmed order.
     await orderStateService.transition({
       orderId,
@@ -187,8 +206,17 @@ describe("Journey 5: Cancellation → Inventory Restore → Refund → Ledger co
     });
 
     // Order is terminally CANCELLED.
-    const cancelled: any = await Order.findById(orderId).select("orderStatus").lean();
+    const cancelled: any = await Order.findById(orderId).select("orderStatus cancelledBy history").lean();
     expect(String(cancelled.orderStatus).toUpperCase()).toBe("CANCELLED");
+    expect(cancelled.cancelledBy).toBe("admin");
+    expect(cancelled.history).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        from: String(stateBeforeCancel.orderStatus).toUpperCase(),
+        to: OrderStatus.CANCELLED,
+        actorRole: "ADMIN",
+        actorId: adminId,
+      }),
+    ]));
 
     // Inventory restored exactly once (committed stock returned).
     const productAfterCancel: any = await Product.findById(product._id).select("stock reservedStock").lean();
@@ -377,15 +405,20 @@ describe("Journey 5: Cancellation → Inventory Restore → Refund → Ledger co
     } as any);
 
     const { Pincode } = await import("../../src/models/Pincode");
-    await Pincode.findOneAndUpdate({ pincode: "500001" }, { pincode: "500001", state: "Telangana", district: "Hyderabad", taluka: "Hyderabad" }, { upsert: true });
+    await Pincode.findOneAndUpdate({ pincode: "521235" }, { pincode: "521235", state: "Andhra Pradesh", district: "Nandigama", taluka: "Nandigama" }, { upsert: true });
     await User.updateOne({ _id: (customer as any)._id }, {
-      $set: { addresses: [{ name: "C", phone: "9876543210", label: "Home", addressLine: "1 St", city: "Hyderabad", state: "Telangana", pincode: "500001", lat: 17.385, lng: 78.4867, isDefault: true, isGeocoded: true, coordsSource: "saved" }] },
+      $set: { addresses: [{ name: "C", phone: "9876543210", label: "Home", addressLine: "1 St", city: "Nandigama", state: "Andhra Pradesh", pincode: "521235", lat: 17.0956, lng: 80.6089, isDefault: true, isGeocoded: true, coordsSource: "saved" }] },
     });
 
     await request(app).post("/api/cart/add").set(customerHeaders).send({ productId: String(product._id), quantity: 1 }).expect(200);
     const orderRes = await request(app).post("/api/orders").set(customerHeaders)
       .set("x-idempotency-key", `j5_unpaid_order_${runId}`).send({ paymentMethod: "razorpay" }).expect(201);
     const orderId = String(orderRes.body?.order?._id || orderRes.body?.order?.id);
+
+    const reservationBeforeCancel = await InventoryReservation.findOne({
+      orderId: new mongoose.Types.ObjectId(orderId), status: "ACTIVE",
+    }).lean();
+    expect(reservationBeforeCancel).toBeTruthy();
 
     // Customer cancels the unpaid (CREATED) order.
     await orderStateService.transition({
@@ -395,5 +428,12 @@ describe("Journey 5: Cancellation → Inventory Restore → Refund → Ledger co
 
     const refunds = await RefundRequest.find({ orderId: new mongoose.Types.ObjectId(orderId) }).lean();
     expect(refunds.length).toBe(0); // unpaid → no refund
+
+    const productAfterCancel: any = await Product.findById(product._id).select("stock reservedStock").lean();
+    expect(Number(productAfterCancel.stock)).toBe(5);
+    expect(Number(productAfterCancel.reservedStock || 0)).toBe(0);
+    expect(await InventoryReservation.countDocuments({
+      orderId: new mongoose.Types.ObjectId(orderId), status: "ACTIVE",
+    })).toBe(0);
   });
 });

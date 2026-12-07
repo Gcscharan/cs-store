@@ -128,8 +128,11 @@ export class ReviewService {
       throw new Error('Unauthorized: You can only update your own reviews');
     }
 
-    // Update the review
-    Object.assign(review, updateData);
+    // Only review content is mutable. Never assign arbitrary request properties
+    // such as productId or userId, which would transfer ownership or scope.
+    if (updateData.rating !== undefined) review.rating = updateData.rating;
+    if (updateData.comment !== undefined) review.comment = updateData.comment;
+    if (updateData.images !== undefined) review.images = updateData.images;
     const updatedReview = await review.save();
 
     return await this.getReviewWithUser(updatedReview);

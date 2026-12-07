@@ -34,6 +34,12 @@ describe('Category Mapping Integrity', () => {
       expect(productCategories).toHaveLength(7);
     });
 
+    it('should render every product category with a local image or native-safe text tile', () => {
+      const productCategories = getProductCategories();
+      expect(productCategories.every(category => Boolean(category.image) || category.isTextTile === true)).toBe(true);
+      expect(productCategories.find(category => category.key === 'chocolates')?.image).toBeDefined();
+    });
+
     it('should have 3 price categories', () => {
       const priceCategories = MASTER_CATEGORIES.filter(
         cat => cat.type === 'price'

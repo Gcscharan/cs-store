@@ -274,13 +274,12 @@ const DeliveryRouteScreen: React.FC = () => {
 
         if (!online) throw new Error('offline');
 
-        // Fix 3: send idempotency key so backend treats duplicates as no-ops
-        // (actual delivery API call would go here with the header)
-        // headers: { 'Idempotency-Key': entry.id }
-        console.log(`[QUEUE_DRAIN_SUCCESS] id=${entry.id} orderId=${entry.orderId}`);
-        setPendingSyncIds(prev => { const s = new Set(prev); s.delete(entry.orderId); return s; });
-        dispatch(showToast(`Delivery synced for order #${entry.orderId.slice(-6).toUpperCase()}`));
-        // item removed from remaining — success
+        // This queue represents an OTP issuance request, not a completed delivery.
+        // The endpoint has no idempotency contract, so replaying automatically
+        // could issue a second OTP after an ambiguous response. Keep the entry
+        // until the rider reviews it and explicitly retries from the order card.
+        remaining.push(entry);
+        console.log('[QUEUE_MANUAL_RETRY_AVAILABLE] Delivery action awaits rider review');
       } catch {
         // Fix 1: jittered exponential backoff
         const base    = Math.min(30_000, 1000 * Math.pow(2, entry.retries));
@@ -388,7 +387,7 @@ const DeliveryRouteScreen: React.FC = () => {
           if (order) {
             const shortId = orderId.slice(-6).toUpperCase();
             setResumeBanner(`Resume delivery for Order #${shortId}`);
-            console.log(`[NAV_RETURN] orderId=${orderId}`);
+            console.log('[NAV_RETURN] Returned from navigation');
             const idx = allOrders.findIndex(o => o._id === orderId);
             if (idx >= 0) setTimeout(() => listRef.current?.scrollToIndex({ index: idx, animated: true }), 300);
           }
@@ -409,7 +408,7 @@ const DeliveryRouteScreen: React.FC = () => {
     const destLat = order.address?.lat;
     const destLng = order.address?.lng;
     if (!validCoords(destLat, destLng)) {
-      console.warn(`[NAV_INVALID_COORDS] orderId=${order._id} lat=${destLat} lng=${destLng}`);
+      console.warn('[NAV_INVALID_COORDS] Delivery destination coordinates are invalid');
       Alert.alert('Invalid location', 'This order has invalid delivery coordinates.');
       return;
     }
@@ -432,7 +431,7 @@ const DeliveryRouteScreen: React.FC = () => {
         setDriverLoc({ lat: dLat, lng: dLng });
         lastLocRef.current = { lat: dLat, lng: dLng };
 
-        console.log(`[NAV_START] orderId=${order._id} driverLat=${dLat} driverLng=${dLng} destLat=${destLat} destLng=${destLng}`);
+        console.log('[NAV_START] Opening turn-by-turn navigation');
 
         url =
           `https://www.google.com/maps/dir/?api=1` +
@@ -440,7 +439,7 @@ const DeliveryRouteScreen: React.FC = () => {
           `&destination=${destLat},${destLng}` +
           `&travelmode=driving`;
       } catch {
-        console.warn(`[NAV_START] GPS unavailable, destination-only fallback. orderId=${order._id}`);
+        console.warn('[NAV_START] GPS unavailable; opening destination-only navigation');
         dispatch(showToast('GPS unavailable — opening destination only'));
         url =
           `https://www.google.com/maps/dir/?api=1` +
@@ -458,7 +457,7 @@ const DeliveryRouteScreen: React.FC = () => {
       const opened = await openUrlWithTimeout(url, NAV_OPEN_TIMEOUT_MS);
 
       if (!opened) {
-        console.warn(`[NAV_OPEN_TIMEOUT] orderId=${order._id}`);
+        console.warn('[NAV_OPEN_TIMEOUT] Navigation app did not open in time');
         dispatch(showToast('Maps took too long — use the fallback button below'));
       }
 
@@ -478,9 +477,9 @@ const DeliveryRouteScreen: React.FC = () => {
   // ── Fix 5 + 6 + 7: Deliver handlers ─────────────────────────────────────
 
   // proceedDeliver declared first so handleDeliver can reference it
-  const proceedDeliver = useCallback(async (order: RouteOrder, overrideReason?: string) => {
+  const proceedDeliver = useCallback(async (order: RouteOrder, overrideReason?: string, confirmedQueuedRetry = false) => {
     if (overrideReason) {
-      console.log(`[DELIVER_OVERRIDE] orderId=${order._id} reason=${overrideReason}`);
+      console.log('[DELIVER_OVERRIDE] Delivery exception recorded');
     }
 
     // Fix 4: fast-path — skip ping if last success was recent
@@ -494,11 +493,11 @@ const DeliveryRouteScreen: React.FC = () => {
 
     if (!isConnected) {
       const queueId = `${order._id}:DELIVER`;
-      if (offlineQueue.some(e => e.id === queueId)) {
-        dispatch(showToast('Already queued — will sync when online'));
+      if (!confirmedQueuedRetry && offlineQueue.some(e => e.id === queueId)) {
+        dispatch(showToast('Delivery attempt is pending review — tap when online to retry'));
         return;
       }
-      console.log(`[DELIVER_QUEUED_OFFLINE] orderId=${order._id} timestamp=${Date.now()}`);
+      console.log('[DELIVER_QUEUED_OFFLINE] Delivery update queued');
       const entry: OfflineQueueEntry = {
         id: queueId,
         orderId: order._id,
@@ -510,7 +509,7 @@ const DeliveryRouteScreen: React.FC = () => {
       setOfflineQueue(newQueue);
       setPendingSyncIds(prev => new Set([...prev, order._id]));
       await AsyncStorage.setItem(STORAGE_OFFLINE_Q, JSON.stringify(newQueue));
-      dispatch(showToast('No internet — delivery queued, will sync when online'));
+      dispatch(showToast('No internet — saved on this device; retry manually when online'));
       return;
     }
 
@@ -522,12 +521,19 @@ const DeliveryRouteScreen: React.FC = () => {
       return;
     }
 
+    if (confirmedQueuedRetry) {
+      const remainingQueue = offlineQueue.filter(e => e.orderId !== order._id);
+      setOfflineQueue(remainingQueue);
+      setPendingSyncIds(prev => { const next = new Set(prev); next.delete(order._id); return next; });
+      await AsyncStorage.setItem(STORAGE_OFFLINE_Q, JSON.stringify(remainingQueue));
+    }
+
     const currentIdx = allOrders.findIndex(o => o._id === order._id);
     const nextOrder  = allOrders[currentIdx + 1] ?? null;
     await AsyncStorage.removeItem(STORAGE_KEY);
     setCurrentOrderId(nextOrder?._id ?? null);
     if (nextOrder) await AsyncStorage.setItem(STORAGE_KEY, nextOrder._id);
-    console.log(`[DELIVER_SUCCESS] orderId=${order._id} nextOrderId=${nextOrder?._id ?? 'none'} timestamp=${Date.now()}`);
+    console.log('[DELIVER_SUCCESS] Delivery confirmed');
     setTimeout(() => {
       try {
         listRef.current?.scrollToIndex({ index: 0, animated: true });
@@ -537,7 +543,7 @@ const DeliveryRouteScreen: React.FC = () => {
   }, [allOrders, dispatch, navigation, offlineQueue, deliverAttempt]);
 
   const handleDeliver = useCallback(async (order: RouteOrder, distKm: number | null, hasArrived: boolean) => {
-    console.log(`[DELIVER_CLICK] orderId=${order._id} distKm=${distKm?.toFixed(2) ?? 'unknown'} hasArrived=${hasArrived}`);
+    console.log('[DELIVER_CLICK] Delivery action submitted', { hasArrived });
 
     if (!hasArrived && distKm !== null && distKm * 1000 > ARRIVAL_THRESHOLD_M) {
       const distStr = fmtDist(distKm);
@@ -554,8 +560,27 @@ const DeliveryRouteScreen: React.FC = () => {
       return;
     }
 
+    const queued = offlineQueue.find(entry => entry.orderId === order._id);
+    if (queued) {
+      const online = await ping204();
+      if (!online) {
+        dispatch(showToast('Still offline — delivery OTP request remains pending'));
+        return;
+      }
+      Alert.alert(
+        'Review pending OTP request',
+        'This action was saved on this device and has not been replayed. Retrying will request an OTP now; use it only if the customer has not already received a valid code.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Refresh orders', onPress: () => { void refetch(); } },
+          { text: 'Retry OTP request', onPress: () => { void proceedDeliver(order, undefined, true); } },
+        ],
+      );
+      return;
+    }
+
     proceedDeliver(order);
-  }, [proceedDeliver]);
+  }, [dispatch, offlineQueue, proceedDeliver, refetch]);
 
   // ── Render ────────────────────────────────────────────────────────────────
 
@@ -586,7 +611,7 @@ const DeliveryRouteScreen: React.FC = () => {
           <Text style={s.progressText}>
             {/* Task 10.1: "X stops remaining" — Requirement 12.5 */}
             {allOrders.length} stop{allOrders.length !== 1 ? 's' : ''} remaining
-            {pendingSyncIds.size > 0 ? `  •  ${pendingSyncIds.size} pending sync` : ''}
+            {pendingSyncIds.size > 0 ? `  •  ${pendingSyncIds.size} delivery attempt pending` : ''}
           </Text>
         </View>
       )}
@@ -702,7 +727,7 @@ const DeliveryRouteScreen: React.FC = () => {
                       {isCurrent && <View style={s.badge}><Text style={s.badgeText}>CURRENT</Text></View>}
                       {isNext    && <View style={[s.badge, s.badgeNext]}><Text style={s.badgeText}>NEXT</Text></View>}
                       {isCompleted && <View style={[s.badge, s.badgeCompleted]}><Text style={s.badgeText}>DONE</Text></View>}
-                      {isPendingSync && <View style={[s.badge, s.badgeSync]}><Text style={s.badgeText}>SYNC</Text></View>}
+                      {isPendingSync && <View style={[s.badge, s.badgeSync]}><Text style={s.badgeText}>RETRY</Text></View>}
                       {/* Expand/collapse indicator */}
                       <Ionicons
                         name={isExpanded ? 'chevron-up' : 'chevron-down'}
@@ -747,7 +772,7 @@ const DeliveryRouteScreen: React.FC = () => {
                     {isCurrent && hasArrived && (
                       <View style={s.arrivedBanner}>
                         <Ionicons name="checkmark-circle" size={16} color={DELIVERY_COLORS.success} />
-                        <Text style={s.arrivedText}>You've arrived — tap Deliver to complete</Text>
+                        <Text style={s.arrivedText}>You've arrived — request the delivery OTP</Text>
                       </View>
                     )}
 
@@ -781,11 +806,11 @@ const DeliveryRouteScreen: React.FC = () => {
                             onPress={() => handleDeliver(item, distKm, hasArrived)}
                             activeOpacity={0.85}
                             accessibilityRole="button"
-                            accessibilityLabel={isPendingSync ? 'Delivery pending sync' : 'Mark as delivered'}
+                            accessibilityLabel={isPendingSync ? 'Review pending delivery attempt' : 'Request delivery OTP'}
                           >
                             <Ionicons name={isPendingSync ? 'cloud-upload' : 'checkmark-circle'} size={14}
                               color={DELIVERY_COLORS.success} style={{ marginRight: 5 }} />
-                            <Text style={s.deliverBtnText}>{isPendingSync ? 'Pending Sync' : 'Deliver'}</Text>
+                            <Text style={s.deliverBtnText}>{isPendingSync ? 'Review / Retry' : 'Request OTP'}</Text>
                           </TouchableOpacity>
                         ) : (
                           <View style={[s.deliverBtn, s.deliverBtnLocked]}>

@@ -1,14 +1,12 @@
 import { logger } from './logger';
-import { Client } from "@googlemaps/google-maps-services-js";
+import axios from "axios";
 import redisClient from "../config/redis";
 
 /**
  * Distance Calculator Service
- * Calculates road distance using Google Directions API
- * Falls back to Haversine × 1.3 factor when API unavailable
+ * Provides Google Routes road distances, including a strict Google-only path
+ * for customer clustering. General-purpose legacy callers may use a fallback.
  */
-
-const googleMapsClient = new Client({});
 
 export type DistanceResult = {
   distanceMeters: number;
@@ -19,12 +17,288 @@ export type DistanceResult = {
   polyline?: string;
 };
 
-const CACHE_PREFIX = "route:dist:";
+export class GoogleRoutesUnavailableError extends Error {
+  readonly statusCode = 503;
+  readonly code = "GOOGLE_ROUTES_UNAVAILABLE";
+
+  constructor(message = "Google Routes could not calculate this route") {
+    super(message);
+    this.name = "GoogleRoutesUnavailableError";
+  }
+}
+
+// v2 prevents cached Directions API responses from bypassing the Routes API.
+const CACHE_PREFIX = "route:dist:v2:";
+const GOOGLE_ONLY_CACHE_PREFIX = "route:google-dist:v1:";
 const CACHE_TTL_SECONDS = 60 * 60; // 1 hour
+const googleRouteInFlight = new Map<string, Promise<DistanceResult>>();
+
+type RoutePoint = { lat: number; lng: number };
+
+function getGoogleRoutesApiKey(): string {
+  const apiKey = process.env.GOOGLE_ROUTES_API_KEY || process.env.GOOGLE_MAPS_API_KEY;
+  if (!apiKey) {
+    throw new GoogleRoutesUnavailableError("Google Routes API key is not configured on the server");
+  }
+  return apiKey;
+}
+
+function googleDistanceCacheKey(origin: RoutePoint, destination: RoutePoint): string {
+  const round = (value: number) => Math.round(value * 10000) / 10000;
+  return `${GOOGLE_ONLY_CACHE_PREFIX}${round(origin.lat)}:${round(origin.lng)}:${round(destination.lat)}:${round(destination.lng)}`;
+}
+
+function durationToSeconds(value: unknown): number {
+  const match = String(value || "").match(/^(\d+(?:\.\d+)?)s$/);
+  return match ? Number(match[1]) : NaN;
+}
+
+/** Strict Google-only routing for workflows that must never display a fallback estimate. */
+export async function getGoogleRouteDistance(
+  origin: RoutePoint,
+  destination: RoutePoint
+): Promise<DistanceResult> {
+  validateRoutePoint(origin);
+  validateRoutePoint(destination);
+  const key = googleDistanceCacheKey(origin, destination);
+  const cached = await getCachedDistance(key);
+  if (isValidGoogleDistance(cached)) return cached;
+
+  const existingRequest = googleRouteInFlight.get(key);
+  if (existingRequest) return existingRequest;
+
+  const request = (async () => {
+    try {
+      const result = await callGoogleRoutes(
+        origin.lat,
+        origin.lng,
+        destination.lat,
+        destination.lng,
+        getGoogleRoutesApiKey()
+      );
+      await cacheDistance(key, result);
+      return result;
+    } catch (error) {
+      if (error instanceof GoogleRoutesUnavailableError) throw error;
+      const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+      logger.error("[DistanceCalculator] Google-only route calculation failed", {
+        status: status || "request_error",
+      });
+      throw new GoogleRoutesUnavailableError();
+    }
+  })();
+  googleRouteInFlight.set(key, request);
+
+  try {
+    return await request;
+  } finally {
+    if (googleRouteInFlight.get(key) === request) {
+      googleRouteInFlight.delete(key);
+    }
+  }
+}
+
+function isValidGoogleDistance(value: unknown): value is DistanceResult {
+  if (!value || typeof value !== "object") return false;
+  const result = value as Partial<DistanceResult>;
+  return result.source === "google" &&
+    typeof result.distanceMeters === "number" && Number.isFinite(result.distanceMeters) && result.distanceMeters >= 0 &&
+    typeof result.distanceKm === "number" && Number.isFinite(result.distanceKm) && result.distanceKm >= 0 &&
+    Math.abs(result.distanceKm - result.distanceMeters / 1000) < 0.000001 &&
+    typeof result.durationSeconds === "number" && Number.isFinite(result.durationSeconds) && result.durationSeconds >= 0 &&
+    typeof result.durationMinutes === "number" && Number.isFinite(result.durationMinutes) && result.durationMinutes >= 0 &&
+    (result.polyline === undefined || typeof result.polyline === "string");
+}
+
+/**
+ * Calculate real Google driving distances for origin/destination pairs.
+ * The strict result never substitutes a straight-line fallback. Google limits
+ * each non-transit matrix request to 625 elements, so large inputs are split.
+ */
+export async function getGoogleRouteDistanceMatrix(
+  origins: RoutePoint[],
+  destinations: RoutePoint[]
+): Promise<Array<Array<DistanceResult | null>>> {
+  if (origins.length === 0 || destinations.length === 0) return origins.map(() => []);
+  origins.forEach(validateRoutePoint);
+  destinations.forEach(validateRoutePoint);
+
+  const apiKey = getGoogleRoutesApiKey();
+  const matrix: Array<Array<DistanceResult | null>> = origins.map(() =>
+    destinations.map(() => null)
+  );
+  const pending: Array<{ originIndex: number; destinationIndex: number; cacheKey: string }> = [];
+
+  await Promise.all(origins.flatMap((origin, originIndex) =>
+    destinations.map(async (destination, destinationIndex) => {
+      const cacheKey = googleDistanceCacheKey(origin, destination);
+      const cached = await getCachedDistance(cacheKey);
+      if (cached?.source === "google") {
+        matrix[originIndex][destinationIndex] = cached;
+      } else {
+        pending.push({ originIndex, destinationIndex, cacheKey });
+      }
+    })
+  ));
+
+  // One origin and at most 625 destinations per request avoids exceeding the
+  // Routes API element cap while minimizing billed route elements.
+  for (let originIndex = 0; originIndex < origins.length; originIndex++) {
+    const originPending = pending.filter((item) => item.originIndex === originIndex);
+    for (let offset = 0; offset < originPending.length; offset += 625) {
+      const batch = originPending.slice(offset, offset + 625);
+      const batchDestinations = batch.map((item) => destinations[item.destinationIndex]);
+      let elements: any[];
+      try {
+        const response = await axios.post(
+          "https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix",
+          {
+            origins: [{ waypoint: { location: { latLng: { latitude: origins[originIndex].lat, longitude: origins[originIndex].lng } } } }],
+            destinations: batchDestinations.map((point) => ({
+              waypoint: { location: { latLng: { latitude: point.lat, longitude: point.lng } } },
+            })),
+            travelMode: "DRIVE",
+            routingPreference: "TRAFFIC_UNAWARE",
+            units: "METRIC",
+          },
+          {
+            headers: {
+              "Content-Type": "application/json",
+              "X-Goog-Api-Key": apiKey,
+              "X-Goog-FieldMask": "originIndex,destinationIndex,status,condition,distanceMeters,duration",
+            },
+            timeout: 20000,
+          }
+        );
+        elements = Array.isArray(response.data) ? response.data : [];
+      } catch (error) {
+        const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+        logger.error("[DistanceCalculator] Google Routes matrix request failed", {
+          status: status || "request_error",
+        });
+        throw new GoogleRoutesUnavailableError();
+      }
+
+      const elementByDestination = new Map<number, any>();
+      for (const element of elements) {
+        if (Number(element.originIndex) === 0) {
+          elementByDestination.set(Number(element.destinationIndex), element);
+        }
+      }
+
+      const toCache: Array<Promise<void>> = [];
+      for (let batchIndex = 0; batchIndex < batch.length; batchIndex++) {
+        const item = batch[batchIndex];
+        const element = elementByDestination.get(batchIndex);
+        if (!element || element.status?.code || element.condition !== "ROUTE_EXISTS") {
+          matrix[item.originIndex][item.destinationIndex] = null;
+          continue;
+        }
+        const distanceMeters = Number(element.distanceMeters);
+        const durationSeconds = durationToSeconds(element.duration);
+        if (!Number.isFinite(distanceMeters) || !Number.isFinite(durationSeconds)) {
+          matrix[item.originIndex][item.destinationIndex] = null;
+          continue;
+        }
+        const result: DistanceResult = {
+          distanceMeters,
+          distanceKm: distanceMeters / 1000,
+          durationSeconds,
+          durationMinutes: Math.ceil(durationSeconds / 60),
+          source: "google",
+        };
+        matrix[item.originIndex][item.destinationIndex] = result;
+        toCache.push(cacheDistance(item.cacheKey, result));
+      }
+      await Promise.all(toCache);
+    }
+  }
+
+  return matrix;
+}
+
+/** Ask Google to calculate and optimize a complete driving route through stops. */
+export async function getGoogleOptimizedRoute(
+  depot: RoutePoint,
+  stops: Array<RoutePoint & { orderId: string }>
+): Promise<{ orderIds: string[]; distanceMeters: number; durationSeconds: number }> {
+  validateRoutePoint(depot);
+  stops.forEach(validateRoutePoint);
+  if (stops.length === 0) return { orderIds: [], distanceMeters: 0, durationSeconds: 0 };
+  if (stops.length > 25) {
+    throw new GoogleRoutesUnavailableError("Google Routes supports at most 25 intermediate stops per route");
+  }
+
+  const optimizeWaypointOrder = stops.length > 1;
+  try {
+    const response = await axios.post(
+      "https://routes.googleapis.com/directions/v2:computeRoutes",
+      {
+        origin: { location: { latLng: { latitude: depot.lat, longitude: depot.lng } } },
+        destination: { location: { latLng: { latitude: depot.lat, longitude: depot.lng } } },
+        intermediates: stops.map((stop) => ({
+          location: { latLng: { latitude: stop.lat, longitude: stop.lng } },
+        })),
+        travelMode: "DRIVE",
+        routingPreference: "TRAFFIC_UNAWARE",
+        optimizeWaypointOrder,
+        units: "METRIC",
+        languageCode: "en-IN",
+      },
+      {
+        headers: {
+          "Content-Type": "application/json",
+          "X-Goog-Api-Key": getGoogleRoutesApiKey(),
+          "X-Goog-FieldMask": optimizeWaypointOrder
+            ? "routes.distanceMeters,routes.duration,routes.optimizedIntermediateWaypointIndex"
+            : "routes.distanceMeters,routes.duration",
+        },
+        timeout: 20000,
+      }
+    );
+
+    const route = response.data?.routes?.[0];
+    const distanceMeters = Number(route?.distanceMeters);
+    const durationSeconds = durationToSeconds(route?.duration);
+    if (!route || !Number.isFinite(distanceMeters) || !Number.isFinite(durationSeconds)) {
+      throw new Error("Google Routes returned no usable route");
+    }
+
+    let orderIds = stops.map((stop) => stop.orderId);
+    if (optimizeWaypointOrder) {
+      const indexes = route.optimizedIntermediateWaypointIndex;
+      if (!Array.isArray(indexes) || indexes.length !== stops.length) {
+        throw new Error("Google Routes omitted the optimized stop order");
+      }
+      orderIds = indexes.map((index: number) => {
+        if (!Number.isInteger(index) || index < 0 || index >= stops.length) {
+          throw new Error("Google Routes returned an invalid stop order");
+        }
+        return stops[index].orderId;
+      });
+    }
+
+    return { orderIds, distanceMeters, durationSeconds };
+  } catch (error) {
+    if (error instanceof GoogleRoutesUnavailableError) throw error;
+    const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+    logger.error("[DistanceCalculator] Google optimized route request failed", {
+      status: status || "request_error",
+    });
+    throw new GoogleRoutesUnavailableError();
+  }
+}
+
+function validateRoutePoint(point: RoutePoint): void {
+  if (!Number.isFinite(point.lat) || !Number.isFinite(point.lng) ||
+      point.lat < -90 || point.lat > 90 || point.lng < -180 || point.lng > 180) {
+    throw new GoogleRoutesUnavailableError("Route contains an invalid coordinate");
+  }
+}
 
 /**
  * Calculate road distance between two coordinates
- * Uses Google Directions API with Redis caching
+ * Uses Google Routes API with Redis caching
  */
 export async function getRouteDistance(
   originLat: number,
@@ -46,12 +320,14 @@ export async function getRouteDistance(
     return cached;
   }
 
-  const apiKey = process.env.GOOGLE_MAPS_API_KEY;
+  // Prefer a server-only Routes key when configured; retain the existing key
+  // as a backwards-compatible fallback for this monorepo setup.
+  const apiKey = process.env.GOOGLE_ROUTES_API_KEY || process.env.GOOGLE_MAPS_API_KEY;
 
-  // Try Google Directions API
+  // Try Google Routes API
   if (apiKey) {
     try {
-      const result = await callGoogleDirections(
+      const result = await callGoogleRoutes(
         originLat,
         originLng,
         destLat,
@@ -64,7 +340,10 @@ export async function getRouteDistance(
 
       return result;
     } catch (error) {
-      logger.error("[DistanceCalculator] Google Directions API failed:", error);
+      const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+      logger.warn("[DistanceCalculator] Google Routes API unavailable; using distance fallback", {
+        status: status || "request_error",
+      });
       // Fall through to fallback
     }
   }
@@ -84,39 +363,58 @@ export async function getRouteDistance(
 }
 
 /**
- * Call Google Directions API
+ * Call Google Routes API. The key stays out of the quote payload and logs.
  */
-async function callGoogleDirections(
+async function callGoogleRoutes(
   originLat: number,
   originLng: number,
   destLat: number,
   destLng: number,
   apiKey: string
 ): Promise<DistanceResult> {
-  const response = await googleMapsClient.directions({
-    params: {
-      origin: `${originLat},${originLng}`,
-      destination: `${destLat},${destLng}`,
-      key: apiKey,
-      mode: "driving" as any,
-      alternatives: false,
+  const response = await axios.post(
+    "https://routes.googleapis.com/directions/v2:computeRoutes",
+    {
+      origin: {
+        location: { latLng: { latitude: originLat, longitude: originLng } },
+      },
+      destination: {
+        location: { latLng: { latitude: destLat, longitude: destLng } },
+      },
+      travelMode: "DRIVE",
+      routingPreference: "TRAFFIC_UNAWARE",
+      computeAlternativeRoutes: false,
+      units: "METRIC",
+      languageCode: "en-IN",
     },
-  });
+    {
+      headers: {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": apiKey,
+        "X-Goog-FieldMask": "routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline",
+      },
+      timeout: 10000,
+    }
+  );
 
-  if (response.data.status !== "OK" || !response.data.routes?.length) {
-    throw new Error(`Google Directions failed: ${response.data.status}`);
+  const route = response.data?.routes?.[0];
+  if (!route || !Number.isFinite(Number(route.distanceMeters))) {
+    throw new Error("Google Routes returned no usable route");
   }
 
-  const route = response.data.routes[0];
-  const leg = route.legs[0];
+  const durationSeconds = Number.parseFloat(String(route.duration || ""));
+  if (!Number.isFinite(durationSeconds)) {
+    throw new Error("Google Routes returned an invalid route duration");
+  }
+  const distanceMeters = Number(route.distanceMeters);
 
   return {
-    distanceMeters: leg.distance.value,
-    distanceKm: leg.distance.value / 1000,
-    durationSeconds: leg.duration.value,
-    durationMinutes: Math.ceil(leg.duration.value / 60),
+    distanceMeters,
+    distanceKm: distanceMeters / 1000,
+    durationSeconds,
+    durationMinutes: Math.ceil(durationSeconds / 60),
     source: "google",
-    polyline: route.overview_polyline.points,
+    polyline: route.polyline?.encodedPolyline,
   };
 }
 
@@ -263,6 +561,9 @@ export async function batchGetRouteDistance(
 
 export default {
   getRouteDistance,
+  getGoogleRouteDistance,
+  getGoogleRouteDistanceMatrix,
+  getGoogleOptimizedRoute,
   haversineDistance,
   getDistanceMatrix,
   batchGetRouteDistance,

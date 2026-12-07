@@ -10,6 +10,7 @@ import { shouldShowDeliveryPartner } from "../utils/deliveryPartnerVisibility";
 import { isRefundsUiEnabled } from "../config/featureFlags";
 import { useLanguage } from "../contexts/LanguageContext";
 import { translatePaymentStatus } from "../utils/translateStatus";
+import OrderCancellationAction from "../components/orders/OrderCancellationAction";
 
 interface OrderItem {
   productId?: {
@@ -374,6 +375,13 @@ const OrderDetailsPage: React.FC = () => {
                 )}
               </div>
             )}
+
+            <OrderCancellationAction
+              orderId={order._id}
+              orderStatus={order.orderStatus || order.status}
+              accessToken={tokens?.accessToken ?? undefined}
+              onCancelled={(updatedOrder) => setOrder(updatedOrder as Order)}
+            />
 
             {showPartner && (
               <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6">

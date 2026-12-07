@@ -18,8 +18,10 @@ import { SmartImage } from '../../components/SmartImage';
 import { Colors } from '../../constants/colors';
 import { Ionicons } from '@expo/vector-icons';
 import FilterBottomSheet, { FilterState } from '../../components/FilterBottomSheet';
+import { getAvailableProductQuantity } from '../../utils/productAvailability';
 
 const ProductListItem = memo(({ item, onAdd, navigation }: { item: Product; onAdd: (item: Product) => void; navigation: any }) => {
+  const availableQuantity = getAvailableProductQuantity(item);
   const handlePress = useCallback(() => {
     navigation.navigate('ProductDetail', { productId: item._id });
   }, [navigation, item._id]);
@@ -48,16 +50,18 @@ const ProductListItem = memo(({ item, onAdd, navigation }: { item: Product; onAd
         <Text style={styles.productName} numberOfLines={2}>{item.name}</Text>
         <Text style={styles.productPrice}>₹{item.price}</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={styles.addButton} onPress={handleAdd} activeOpacity={0.8}>
-        <Text style={styles.addButtonText}>Add to Cart</Text>
+      <TouchableOpacity style={[styles.addButton, availableQuantity <= 0 && styles.disabledAddButton]} onPress={handleAdd} disabled={availableQuantity <= 0} activeOpacity={0.8}>
+        <Text style={styles.addButtonText}>{availableQuantity > 0 ? 'Add to Cart' : 'Out of Stock'}</Text>
       </TouchableOpacity>
     </View>
   );
 });
 
-const ProductsListScreen: React.FC<{ route: { params: { category?: string } }; navigation: any }> = ({ route, navigation }) => {
-  const { category: initialCategory } = route.params;
+const ProductsListScreen: React.FC<{ route: { params?: { category?: string } }; navigation: any }> = ({ route, navigation }) => {
+  const { category: initialCategory } = route.params || {};
   const dispatch = useDispatch();
+  const [page, setPage] = useState(1);
+  const pageSize = 12;
   
   const [filters, setFilters] = useState<FilterState>({
     minPrice: 0,
@@ -69,11 +73,15 @@ const ProductsListScreen: React.FC<{ route: { params: { category?: string } }; n
   });
   const [isFilterVisible, setIsFilterVisible] = useState(false);
 
-  const { data, isLoading, isError, refetch } = useGetProductsQuery({
+  const { data, currentData, isLoading, isFetching, isError, refetch } = useGetProductsQuery({
+    page,
+    limit: pageSize,
     category: filters.category || undefined,
-    minPrice: filters.minPrice,
-    maxPrice: filters.maxPrice,
-    sort: filters.sortBy === 'relevance' ? undefined : `${filters.sortBy}:${filters.sortOrder}`,
+    minPrice: filters.minPrice > 0 ? filters.minPrice : undefined,
+    maxPrice: filters.maxPrice < 50000 ? filters.maxPrice : undefined,
+    sortBy: filters.sortBy === 'relevance' ? undefined : filters.sortBy === 'newest' ? 'createdAt' : filters.sortBy,
+    sortOrder: filters.sortBy === 'relevance' ? undefined : filters.sortOrder,
+    rating: filters.rating || undefined,
   });
 
   const { data: catData } = useGetCategoriesQuery();
@@ -91,6 +99,7 @@ const ProductsListScreen: React.FC<{ route: { params: { category?: string } }; n
   }, [filters, initialCategory]);
 
   const removeFilter = useCallback((key: keyof FilterState) => {
+    setPage(1);
     setFilters(prev => {
       const next = { ...prev };
       if (key === 'minPrice' || key === 'maxPrice') {
@@ -132,8 +141,13 @@ const ProductsListScreen: React.FC<{ route: { params: { category?: string } }; n
   }, [navigation, filters.category, activeFiltersCount]);
 
   const handleAddToCart = useCallback(async (item: Product) => {
+    const availableQuantity = getAvailableProductQuantity(item);
+    if (availableQuantity <= 0) {
+      dispatch(showToast('This product is currently out of stock'));
+      return;
+    }
     try {
-      // Optimistic update
+      await addToCart({ productId: item._id, quantity: 1 }).unwrap();
       dispatch(addItem({
         productId: item._id,
         name: item.name,
@@ -142,9 +156,8 @@ const ProductsListScreen: React.FC<{ route: { params: { category?: string } }; n
         image: item.images?.[0],
       } as any));
       dispatch(showToast(`${item.name} added to cart`));
-
-      await addToCart({ productId: item._id, quantity: 1 }).unwrap();
-    } catch (error: any) {
+    } catch {
+      dispatch(showToast('Unable to add this product. Check availability and try again.'));
     }
   }, [addToCart, dispatch]);
 
@@ -152,7 +165,13 @@ const ProductsListScreen: React.FC<{ route: { params: { category?: string } }; n
     <ProductListItem item={item} onAdd={handleAddToCart} navigation={navigation} />
   ), [handleAddToCart, navigation]);
 
-  const products = useMemo(() => data?.products || [], [data]);
+  const products = useMemo(() => currentData?.products || [], [currentData]);
+  const pageInfo = data as (typeof data & { totalPages?: number; pagination?: { pages?: number } }) | undefined;
+  const totalPages = Math.max(1, pageInfo?.pagination?.pages || pageInfo?.totalPages || 1);
+  const applyFilters = useCallback((next: FilterState) => {
+    setPage(1);
+    setFilters(next);
+  }, []);
 
   const renderFilterChips = () => {
     if (activeFiltersCount === 0) return null;
@@ -200,13 +219,32 @@ const ProductsListScreen: React.FC<{ route: { params: { category?: string } }; n
         numColumns={2}
         contentContainerStyle={styles.listPadding}
         onRefresh={refetch}
-        refreshing={isLoading}
+        refreshing={isFetching}
+        ListEmptyComponent={() => (
+          <View style={styles.emptyState}>
+            {isLoading || isFetching ? <ActivityIndicator color={Colors.primary} /> : (
+              <Text style={styles.errorText}>{isError ? 'Unable to load products. Pull to retry.' : 'No products match these filters.'}</Text>
+            )}
+          </View>
+        )}
+        ListFooterComponent={() => totalPages > 1 ? (
+          <View style={styles.pagination}>
+            <TouchableOpacity disabled={page <= 1 || isFetching} onPress={() => setPage(value => Math.max(1, value - 1))} style={[styles.pageButton, (page <= 1 || isFetching) && styles.disabledPageButton]}>
+              <Text style={styles.pageButtonText}>Previous</Text>
+            </TouchableOpacity>
+            <Text style={styles.pageLabel}>{page} / {totalPages}</Text>
+            <TouchableOpacity disabled={page >= totalPages || isFetching} onPress={() => setPage(value => Math.min(totalPages, value + 1))} style={[styles.pageButton, (page >= totalPages || isFetching) && styles.disabledPageButton]}>
+              <Text style={styles.pageButtonText}>Next</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
       />
       <FilterBottomSheet
         isVisible={isFilterVisible}
         onClose={() => setIsFilterVisible(false)}
-        onApply={setFilters}
+        onApply={applyFilters}
         onClearAll={() => {
+          setPage(1);
           setFilters({
             minPrice: 0,
             maxPrice: 50000,
@@ -290,6 +328,38 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     fontWeight: '700',
     fontSize: 13,
+  },
+  disabledAddButton: {
+    backgroundColor: Colors.textMuted,
+  },
+  emptyState: {
+    minHeight: 180,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  pagination: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingVertical: 16,
+    gap: 16,
+  },
+  pageButton: {
+    backgroundColor: Colors.primary,
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  disabledPageButton: {
+    opacity: 0.45,
+  },
+  pageButtonText: {
+    color: Colors.white,
+    fontWeight: '700',
+  },
+  pageLabel: {
+    color: Colors.textPrimary,
+    fontWeight: '600',
   },
   errorText: {
     textAlign: 'center',

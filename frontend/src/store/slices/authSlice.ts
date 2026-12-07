@@ -119,7 +119,10 @@ const authSlice = createSlice({
 
     // Save user object (from login, profile fetch)
     setUser(state, action: PayloadAction<any>) {
-      console.log('[authSlice] setUser called with:', action.payload);
+      // Malformed/partial auth responses must not crash the reducer. Callers
+      // validate login responses and show an error when the user is missing.
+      if (!action.payload || typeof action.payload !== "object") return;
+
       state.user = action.payload;
       saveToLocalStorage("authUser", JSON.stringify(action.payload));
       // Store authoritative profileCompleted from backend

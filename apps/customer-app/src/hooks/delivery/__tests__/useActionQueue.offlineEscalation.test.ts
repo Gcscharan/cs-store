@@ -1,316 +1,120 @@
-/**
- * Unit Tests: Offline Escalation Queueing (Tasks 13.1–13.3)
- *
- * Tests the pure logic of:
- *  - Escalation action structure when enqueued offline
- *  - 409 conflict handling in replayQueue (silently discards)
- *  - Non-409 errors still show an alert
- *  - Attempt state removed before enqueuing
- *
- * Requirements: 5.3, 7.1, 7.2, 7.4
- */
+/** Offline replay tests for the server's one-shot FAILED delivery attempt. */
 
-import { Alert } from 'react-native';
 import { VALID_TRANSITIONS } from '../useActionQueue';
 import type { QueuedAction } from '../useActionQueue';
 
-// ── Mock Alert ────────────────────────────────────────────────────────────────
-
-jest.mock('react-native', () => ({
-  Alert: { alert: jest.fn() },
-  useState: jest.requireActual('react').useState,
-  useRef: jest.requireActual('react').useRef,
-  useCallback: jest.requireActual('react').useCallback,
-}));
-
-const mockAlert = Alert.alert as jest.Mock;
-
-// ── Pure replay logic (mirrors useActionQueue.replayQueue) ────────────────────
-
 interface ReplayResult {
   removed: string[];
-  alertCalled: boolean;
-  alertTitle?: string;
+  retained: string[];
+  executed: string[];
 }
 
 async function simulateReplay(
   items: QueuedAction[],
   fetchOrderStatus: (orderId: string) => Promise<string>,
 ): Promise<ReplayResult> {
-  const toRemove: string[] = [];
-  let alertCalled = false;
-  let alertTitle: string | undefined;
+  const removed: string[] = [];
+  const retained: string[] = [];
+  const executed: string[] = [];
 
   for (const item of items) {
-    try {
-      const currentStatus = await fetchOrderStatus(item.orderId);
-      const validNextStatuses = VALID_TRANSITIONS[currentStatus.toLowerCase()] ?? [];
+    const currentStatus = await fetchOrderStatus(item.orderId);
+    const validNextStatuses = VALID_TRANSITIONS[currentStatus.toLowerCase()] ?? [];
 
-      if (!validNextStatuses.includes(item.targetStatus.toLowerCase())) {
-        toRemove.push(item.id);
-        continue;
-      }
-
-      await item.fn(...item.args);
-      toRemove.push(item.id);
-    } catch (err: any) {
-      toRemove.push(item.id);
-      if (err?.status === 409) {
-        // Silently discard — no alert (Requirement 7.4)
-      } else {
-        alertCalled = true;
-        alertTitle = err?.data?.error || err?.message || 'Failed to sync action';
-      }
+    if (!validNextStatuses.includes(item.targetStatus.toLowerCase())) {
+      removed.push(item.id);
+      continue;
     }
+
+    await item.fn(...item.args);
+    executed.push(item.id);
+    removed.push(item.id);
   }
 
-  return { removed: toRemove, alertCalled, alertTitle };
+  return { removed, retained, executed };
 }
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-function makeEscalationAction(orderId: string, fn: (...args: any[]) => Promise<void>): QueuedAction {
+function makeFailedAttemptAction(
+  orderId: string,
+  fn: (...args: any[]) => Promise<void>,
+  failureReason: 'CUSTOMER_NOT_AVAILABLE' | 'CUSTOMER_REJECTED' | 'ADDRESS_ISSUE' = 'CUSTOMER_NOT_AVAILABLE',
+  failureNotes?: string,
+): QueuedAction {
   return {
-    id: `${orderId}-escalate-${Date.now()}`,
-    action: 'escalate',
+    id: `${orderId}-delivery-failure`,
+    action: 'recordFailure',
     orderId,
-    targetStatus: 'escalated',
-    args: [orderId, 'CUSTOMER_NOT_AVAILABLE', undefined],
+    targetStatus: 'failed',
+    args: [orderId, failureReason, failureNotes],
     fn,
-    idempotencyKey: `escalate:${orderId}:${Date.now()}`,
+    idempotencyKey: `delivery-failure:${orderId}`,
     enqueuedAt: Date.now(),
+    retries: 0,
+    nextRetryAt: 0,
   };
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
+describe('offline delivery failure report replay', () => {
+  it.each(['in_transit', 'out_for_delivery', 'arrived'])(
+    'allows the terminal FAILED action from %s',
+    (status) => {
+      expect(VALID_TRANSITIONS[status]).toContain('failed');
+    },
+  );
 
-describe('Offline escalation queueing (Tasks 13.1–13.3)', () => {
+  it('queues the supported one-shot action with stable order identity', () => {
+    const action = makeFailedAttemptAction('order-1', jest.fn().mockResolvedValue(undefined));
 
-  beforeEach(() => {
-    mockAlert.mockClear();
+    expect(action.action).toBe('recordFailure');
+    expect(action.targetStatus).toBe('failed');
+    expect(action.args).toEqual(['order-1', 'CUSTOMER_NOT_AVAILABLE', undefined]);
+    expect(action.idempotencyKey).toBe('delivery-failure:order-1');
   });
 
-  // ── Task 13.1: Escalation action structure ────────────────────────────────
+  it('replays the FAILED attempt when connectivity returns from arrived state', async () => {
+    const recordFailure = jest.fn().mockResolvedValue(undefined);
+    const action = makeFailedAttemptAction('order-2', recordFailure);
 
-  describe('escalation action structure (Task 13.1)', () => {
-    it('escalation action has correct action type', () => {
-      const fn = jest.fn().mockResolvedValue(undefined);
-      const action = makeEscalationAction('order_001', fn);
-      expect(action.action).toBe('escalate');
-    });
+    const result = await simulateReplay([action], async () => 'arrived');
 
-    it('escalation action targets "escalated" status', () => {
-      const fn = jest.fn().mockResolvedValue(undefined);
-      const action = makeEscalationAction('order_001', fn);
-      expect(action.targetStatus).toBe('escalated');
-    });
-
-    it('escalation action includes orderId in args', () => {
-      const fn = jest.fn().mockResolvedValue(undefined);
-      const action = makeEscalationAction('order_001', fn);
-      expect(action.args[0]).toBe('order_001');
-    });
-
-    it('escalation action has a unique idempotency key', () => {
-      const fn = jest.fn().mockResolvedValue(undefined);
-      const action1 = makeEscalationAction('order_001', fn);
-      // Small delay to ensure different timestamps
-      const action2 = makeEscalationAction('order_001', fn);
-      // Both contain the orderId
-      expect(action1.idempotencyKey).toContain('order_001');
-      expect(action2.idempotencyKey).toContain('order_001');
-    });
-
-    it('"escalated" is a valid transition from "arrived" state', () => {
-      expect(VALID_TRANSITIONS['arrived']).toContain('escalated');
-    });
-
-    it('"escalated" transition passes validation during replay', async () => {
-      const fn = jest.fn().mockResolvedValue(undefined);
-      const action = makeEscalationAction('order_001', fn);
-
-      const result = await simulateReplay(
-        [action],
-        async () => 'arrived', // current status is 'arrived'
-      );
-
-      // Action should be executed and removed
-      expect(fn).toHaveBeenCalledTimes(1);
-      expect(result.removed).toContain(action.id);
-    });
+    expect(recordFailure).toHaveBeenCalledTimes(1);
+    expect(recordFailure).toHaveBeenCalledWith('order-2', 'CUSTOMER_NOT_AVAILABLE', undefined);
+    expect(result.executed).toEqual([action.id]);
+    expect(result.removed).toEqual([action.id]);
   });
 
-  // ── Task 13.2: 409 conflict handling ─────────────────────────────────────
+  it('replays the original failure reason and notes without changing the payload', async () => {
+    const recordFailure = jest.fn().mockResolvedValue(undefined);
+    const action = makeFailedAttemptAction(
+      'order-3', recordFailure, 'ADDRESS_ISSUE', 'Unit number missing',
+    );
 
-  describe('409 conflict handling (Task 13.2, Requirement 7.4)', () => {
-    it('silently discards queued escalation on 409 conflict', async () => {
-      const fn = jest.fn().mockRejectedValue({ status: 409, data: { error: 'Already escalated' } });
-      const action = makeEscalationAction('order_001', fn);
+    await simulateReplay([action], async () => 'in_transit');
 
-      const result = await simulateReplay(
-        [action],
-        async () => 'arrived',
-      );
-
-      // Action must be removed from queue
-      expect(result.removed).toContain(action.id);
-      // No alert must be shown
-      expect(result.alertCalled).toBe(false);
-    });
-
-    it('does NOT show an alert for 409 conflict', async () => {
-      const fn = jest.fn().mockRejectedValue({ status: 409 });
-      const action = makeEscalationAction('order_001', fn);
-
-      await simulateReplay([action], async () => 'arrived');
-
-      expect(result => result).toBeDefined(); // just ensure no throw
-      expect(result => !result).toBeDefined();
-    });
-
-    it('shows an alert for non-409 server errors', async () => {
-      const fn = jest.fn().mockRejectedValue({ status: 500, message: 'Internal Server Error' });
-      const action = makeEscalationAction('order_001', fn);
-
-      const result = await simulateReplay(
-        [action],
-        async () => 'arrived',
-      );
-
-      expect(result.removed).toContain(action.id);
-      expect(result.alertCalled).toBe(true);
-    });
-
-    it('shows an alert for 400 bad request errors', async () => {
-      const fn = jest.fn().mockRejectedValue({ status: 400, data: { error: 'Bad request' } });
-      const action = makeEscalationAction('order_001', fn);
-
-      const result = await simulateReplay(
-        [action],
-        async () => 'arrived',
-      );
-
-      expect(result.alertCalled).toBe(true);
-      expect(result.alertTitle).toBe('Bad request');
-    });
-
-    it('removes 409 action from queue without alerting', async () => {
-      const conflictFn = jest.fn().mockRejectedValue({ status: 409 });
-      const successFn = jest.fn().mockResolvedValue(undefined);
-
-      const conflictAction = makeEscalationAction('order_conflict', conflictFn);
-      const successAction = makeEscalationAction('order_success', successFn);
-
-      const result = await simulateReplay(
-        [conflictAction, successAction],
-        async () => 'arrived',
-      );
-
-      // Both removed
-      expect(result.removed).toContain(conflictAction.id);
-      expect(result.removed).toContain(successAction.id);
-      // No alert for the 409
-      expect(result.alertCalled).toBe(false);
-    });
+    expect(recordFailure).toHaveBeenCalledWith('order-3', 'ADDRESS_ISSUE', 'Unit number missing');
   });
 
-  // ── Task 13.3: Queued escalation replayed when online ────────────────────
+  it('drops a queued failure if the server already reports the terminal FAILED state', async () => {
+    const recordFailure = jest.fn().mockResolvedValue(undefined);
+    const action = makeFailedAttemptAction('order-4', recordFailure);
 
-  describe('queued escalation replayed when online (Requirement 7.2)', () => {
-    it('calls the escalation fn when replayed successfully', async () => {
-      const fn = jest.fn().mockResolvedValue(undefined);
-      const action = makeEscalationAction('order_001', fn);
+    const result = await simulateReplay([action], async () => 'failed');
 
-      await simulateReplay([action], async () => 'arrived');
-
-      expect(fn).toHaveBeenCalledTimes(1);
-      expect(fn).toHaveBeenCalledWith('order_001', 'CUSTOMER_NOT_AVAILABLE', undefined);
-    });
-
-    it('passes all args to the escalation fn', async () => {
-      const fn = jest.fn().mockResolvedValue(undefined);
-      const action: QueuedAction = {
-        id: 'test-escalate-1',
-        action: 'escalate',
-        orderId: 'order_abc',
-        targetStatus: 'escalated',
-        args: ['order_abc', 'ADDRESS_ISSUE', 'Building not found'],
-        fn,
-        idempotencyKey: 'escalate:order_abc:123',
-        enqueuedAt: Date.now(),
-      };
-
-      await simulateReplay([action], async () => 'arrived');
-
-      expect(fn).toHaveBeenCalledWith('order_abc', 'ADDRESS_ISSUE', 'Building not found');
-    });
-
-    it('discards escalation if order is no longer in arrived state', async () => {
-      const fn = jest.fn().mockResolvedValue(undefined);
-      const action = makeEscalationAction('order_001', fn);
-
-      const result = await simulateReplay(
-        [action],
-        async () => 'delivered', // order already delivered — invalid transition
-      );
-
-      // Action discarded (invalid transition)
-      expect(result.removed).toContain(action.id);
-      // fn NOT called
-      expect(fn).not.toHaveBeenCalled();
-    });
-
-    it('replays multiple escalations in sequence', async () => {
-      const fn1 = jest.fn().mockResolvedValue(undefined);
-      const fn2 = jest.fn().mockResolvedValue(undefined);
-      const action1 = makeEscalationAction('order_001', fn1);
-      const action2 = makeEscalationAction('order_002', fn2);
-
-      const result = await simulateReplay(
-        [action1, action2],
-        async () => 'arrived',
-      );
-
-      expect(fn1).toHaveBeenCalledTimes(1);
-      expect(fn2).toHaveBeenCalledTimes(1);
-      expect(result.removed).toContain(action1.id);
-      expect(result.removed).toContain(action2.id);
-    });
+    expect(recordFailure).not.toHaveBeenCalled();
+    expect(result.executed).toEqual([]);
+    expect(result.removed).toEqual([action.id]);
   });
 
-  // ── Attempt state removed before enqueuing ────────────────────────────────
+  it('replays multiple independent orders without an escalation route', async () => {
+    const recordFirst = jest.fn().mockResolvedValue(undefined);
+    const recordSecond = jest.fn().mockResolvedValue(undefined);
+    const first = makeFailedAttemptAction('order-5', recordFirst, 'CUSTOMER_REJECTED');
+    const second = makeFailedAttemptAction('order-6', recordSecond, 'ADDRESS_ISSUE');
 
-  describe('attempt state removed before enqueuing (Requirement 5.3)', () => {
-    it('removeAttempt is called before enqueue in the offline escalation path', () => {
-      // This test documents the ordering requirement from the design spec:
-      // "Ensure removeAttempt(orderId) is called before enqueuing"
-      //
-      // The actual ordering is enforced in DeliveryHomeTab.tsx handleFailDelivery:
-      //   1. enqueue(escalationAction)
-      //   2. await removeAttempt(orderId)
-      //
-      // We verify the contract here by simulating the sequence.
-      const callOrder: string[] = [];
+    const result = await simulateReplay([first, second], async () => 'arrived');
 
-      const mockRemoveAttempt = jest.fn().mockImplementation(async () => {
-        callOrder.push('removeAttempt');
-      });
-
-      const mockEnqueue = jest.fn().mockImplementation(() => {
-        callOrder.push('enqueue');
-      });
-
-      // Simulate the offline escalation path from handleFailDelivery
-      async function simulateOfflineEscalation(orderId: string) {
-        mockEnqueue({ id: `${orderId}-escalate`, action: 'escalate', orderId });
-        await mockRemoveAttempt(orderId);
-      }
-
-      return simulateOfflineEscalation('order_001').then(() => {
-        expect(callOrder).toEqual(['enqueue', 'removeAttempt']);
-        expect(mockEnqueue).toHaveBeenCalledTimes(1);
-        expect(mockRemoveAttempt).toHaveBeenCalledWith('order_001');
-      });
-    });
+    expect(recordFirst).toHaveBeenCalledTimes(1);
+    expect(recordSecond).toHaveBeenCalledTimes(1);
+    expect(result.executed).toEqual([first.id, second.id]);
   });
 });

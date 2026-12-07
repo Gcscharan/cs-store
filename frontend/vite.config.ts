@@ -16,6 +16,10 @@ export default defineConfig(({ mode }) => {
     resolve: {
       alias: {
         "@": path.resolve(__dirname, "./src"),
+        "@vyaparsetu-platform/shared-utils": path.resolve(
+          __dirname,
+          "../packages/shared-utils/src/index.ts"
+        ),
       },
     },
     build: {
@@ -58,6 +62,10 @@ export default defineConfig(({ mode }) => {
       },
     },
     test: {
+      alias: {
+        "@testing-library/react": path.resolve(__dirname, "../node_modules/@testing-library/react/dist/@testing-library/react.esm.js"),
+        "react-dom/test-utils": path.resolve(__dirname, "./node_modules/react-dom/test-utils.js"),
+      },
       globals: true,
       environment: "node",
       include: ["src/test/logic/**/*.test.ts"],

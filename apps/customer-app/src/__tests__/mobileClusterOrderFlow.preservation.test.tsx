@@ -62,7 +62,7 @@ describe('Preservation Property Tests: Non-PACKED Order Behavior', () => {
           quantity: fc.integer({ min: 1, max: 10 }),
         }), { minLength: 1, maxLength: 5 }),
         totalAmount: fc.float({ min: 10, max: 10000, noNaN: true }),
-        createdAt: fc.date({ min: new Date('2020-01-01'), max: new Date('2025-12-31') }).map(d => d.toISOString()),
+        createdAt: fc.date({ noInvalidDate: true, min: new Date('2020-01-01'), max: new Date('2025-12-31') }).map(d => d.toISOString()),
         allowedActions: fc.array(fc.constantFrom('CONFIRM', 'PACK', 'ASSIGN', 'CANCEL')),
       });
 
@@ -148,7 +148,7 @@ describe('Preservation Property Tests: Non-PACKED Order Behavior', () => {
         to: fc.constantFrom('CONFIRMED', 'IN_TRANSIT', 'DELIVERED', 'CANCELLED'),
         actorRole: fc.constantFrom('ADMIN', 'DELIVERY_BOY'),
         actorId: fc.string({ minLength: 24, maxLength: 24 }),
-        timestamp: fc.date({ min: new Date('2020-01-01'), max: new Date('2025-12-31') }).map(d => d.toISOString()),
+        timestamp: fc.date({ noInvalidDate: true, min: new Date('2020-01-01'), max: new Date('2025-12-31') }).map(d => d.toISOString()),
         order: fc.record({
           _id: fc.string({ minLength: 24, maxLength: 24 }),
           orderStatus: fc.constantFrom('CONFIRMED', 'IN_TRANSIT', 'DELIVERED', 'CANCELLED'),
@@ -161,7 +161,7 @@ describe('Preservation Property Tests: Non-PACKED Order Behavior', () => {
             quantity: fc.integer({ min: 1, max: 10 }),
           }), { minLength: 1, maxLength: 5 }),
           totalAmount: fc.float({ min: 10, max: 10000, noNaN: true }),
-          createdAt: fc.date({ min: new Date('2020-01-01'), max: new Date('2025-12-31') }).map(d => d.toISOString()),
+          createdAt: fc.date({ noInvalidDate: true, min: new Date('2020-01-01'), max: new Date('2025-12-31') }).map(d => d.toISOString()),
         }),
       });
 
@@ -223,7 +223,7 @@ describe('Preservation Property Tests: Non-PACKED Order Behavior', () => {
             quantity: fc.integer({ min: 1, max: 10 }),
           }), { minLength: 1, maxLength: 5 }),
           totalAmount: fc.float({ min: 10, max: 10000, noNaN: true }),
-          createdAt: fc.date({ min: new Date('2020-01-01'), max: new Date('2025-12-31') }).map(d => d.toISOString()),
+          createdAt: fc.date({ noInvalidDate: true, min: new Date('2020-01-01'), max: new Date('2025-12-31') }).map(d => d.toISOString()),
         }),
         { minLength: 5, maxLength: 20 }
       );
@@ -280,7 +280,7 @@ describe('Preservation Property Tests: Non-PACKED Order Behavior', () => {
           quantity: fc.integer({ min: 1, max: 10 }),
         }), { minLength: 1, maxLength: 5 }),
         totalAmount: fc.float({ min: 10, max: 10000, noNaN: true }),
-        createdAt: fc.date({ min: new Date('2020-01-01'), max: new Date('2025-12-31') }).map(d => d.toISOString()),
+        createdAt: fc.date({ noInvalidDate: true, min: new Date('2020-01-01'), max: new Date('2025-12-31') }).map(d => d.toISOString()),
       });
 
       fc.assert(
@@ -331,7 +331,7 @@ describe('Preservation Property Tests: Non-PACKED Order Behavior', () => {
           quantity: fc.integer({ min: 1, max: 10 }),
         }), { minLength: 1, maxLength: 5 }),
         totalAmount: fc.float({ min: 10, max: 10000, noNaN: true }),
-        createdAt: fc.date({ min: new Date('2020-01-01'), max: new Date('2025-12-31') }).map(d => d.toISOString()),
+        createdAt: fc.date({ noInvalidDate: true, min: new Date('2020-01-01'), max: new Date('2025-12-31') }).map(d => d.toISOString()),
         allowedActions: fc.array(fc.constantFrom('CONFIRM', 'PACK', 'ASSIGN', 'CANCEL')),
       });
 

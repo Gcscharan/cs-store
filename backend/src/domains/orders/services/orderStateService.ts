@@ -392,6 +392,13 @@ export const orderStateService = {
 
             (order as any).orderStatus = to as any;
 
+            if (to === OrderStatus.CANCELLED) {
+              // Keep the persisted audit actor aligned with the role that passed
+              // the authoritative cancellation guard above.
+              (order as any).cancelledBy =
+                input.actorRole === "ADMIN" ? "admin" : "customer";
+            }
+
             const tsField = getTimestampField(to);
             if (tsField) {
               (order as any)[tsField] = now;

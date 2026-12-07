@@ -830,7 +830,7 @@ describe('Ledger Consistency Scanner — Unit tests', () => {
 
       const mockPaymentIntent = {
         _id: piId,
-        status: 'PENDING',
+        status: 'PAYMENT_PROCESSING',
         version: 1,
       };
 
@@ -888,6 +888,7 @@ describe('Ledger Consistency Scanner — Unit tests', () => {
         expect.objectContaining({
           _id: piId,
           version: 1,
+          status: 'PAYMENT_PROCESSING',
         }),
         expect.objectContaining({
           $set: expect.objectContaining({

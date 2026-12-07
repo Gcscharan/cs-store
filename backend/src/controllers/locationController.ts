@@ -114,11 +114,13 @@ export const reverseGeocodeController = async (
       data: locationData,
     });
   } catch (error) {
-    logger.error("Reverse geocoding error:", error);
+    logger.error("Reverse geocoding request failed", {
+      errorType: error instanceof Error ? error.name : "UnknownError",
+    });
     res.status(500).json({
       success: false,
       message: "Failed to reverse geocode coordinates",
-      error: error instanceof Error ? error.message : "Unknown error",
+      error: "Geocoding service request failed",
     });
   }
 };

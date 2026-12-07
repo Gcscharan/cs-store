@@ -34,7 +34,7 @@ jest.mock("../../src/models/Notification", () => ({
   },
 }));
 
-// ── Mock User + UserDeviceToken for token cleanup ──
+// ── Mock User + active PostgreSQL token repository for token cleanup ──
 jest.mock("../../src/models/User", () => ({
   User: {
     findById: jest.fn(),
@@ -42,12 +42,11 @@ jest.mock("../../src/models/User", () => ({
     updateOne: jest.fn(),
   },
 }));
-jest.mock("../../src/models/UserDeviceToken", () => ({
-  __esModule: true,
-  default: {
-    find: jest.fn(),
-    deleteOne: jest.fn(),
-  },
+jest.mock("../../src/postgres/userDeviceTokens", () => ({
+  registerDeviceToken: jest.fn(),
+  readDeviceTokens: jest.fn().mockResolvedValue([]),
+  removeDeviceToken: jest.fn().mockResolvedValue(undefined),
+  removeUserDeviceTokens: jest.fn(),
 }));
 
 jest.mock("../../src/utils/logger", () => ({
@@ -57,14 +56,14 @@ jest.mock("../../src/utils/logger", () => ({
 import redisClient from "../../src/config/redis";
 import Notification from "../../src/models/Notification";
 import { User } from "../../src/models/User";
-import UserDeviceToken from "../../src/models/UserDeviceToken";
+import { removeDeviceToken } from "../../src/postgres/userDeviceTokens";
 import { getUnreadCountCached } from "../../src/domains/communication/services/unreadCountCache";
 import { _cleanupInvalidToken } from "../../src/domains/communication/services/pushGateway";
 
 const mockRedisGet = (redisClient as any).get as jest.Mock;
 const mockRedisSet = (redisClient as any).set as jest.Mock;
 const mockCount = (Notification as any).countDocuments as jest.Mock;
-const mockDeviceDeleteOne = (UserDeviceToken as any).deleteOne as jest.Mock;
+const mockRemoveDeviceToken = removeDeviceToken as jest.Mock;
 const mockUserUpdateOne = (User as any).updateOne as jest.Mock;
 
 describe("Chaos: Notification self-healing", () => {
@@ -110,7 +109,7 @@ describe("Chaos: Notification self-healing", () => {
 
   describe("Invalid token cleanup → only the dead device is removed", () => {
     test("DeviceNotRegistered removes exactly the offending token, not all devices", async () => {
-      mockDeviceDeleteOne.mockResolvedValue({ deletedCount: 1 });
+      mockRemoveDeviceToken.mockResolvedValue(undefined);
       mockUserUpdateOne.mockResolvedValue({ modifiedCount: 0 });
 
       const userId = new mongoose.Types.ObjectId().toString();
@@ -119,7 +118,7 @@ describe("Chaos: Notification self-healing", () => {
       await _cleanupInvalidToken(userId, deadToken);
 
       // Only the dead token row is deleted from the multi-device registry.
-      expect(mockDeviceDeleteOne).toHaveBeenCalledWith({ token: deadToken });
+      expect(mockRemoveDeviceToken).toHaveBeenCalledWith(deadToken);
       // Legacy field only cleared if it matches the dead token (scoped update).
       expect(mockUserUpdateOne).toHaveBeenCalledWith(
         { _id: userId, expoPushToken: deadToken },
@@ -128,7 +127,7 @@ describe("Chaos: Notification self-healing", () => {
     });
 
     test("cleanup never throws even if the DB delete fails", async () => {
-      mockDeviceDeleteOne.mockRejectedValue(new Error("DB error"));
+      mockRemoveDeviceToken.mockRejectedValue(new Error("DB error"));
       mockUserUpdateOne.mockResolvedValue({ modifiedCount: 0 });
 
       const userId = new mongoose.Types.ObjectId().toString();

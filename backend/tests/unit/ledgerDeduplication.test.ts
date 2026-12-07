@@ -40,4 +40,38 @@ describe("LedgerEntry deduplication (dedupeKey)", () => {
     const count = await LedgerEntry.countDocuments({ dedupeKey });
     expect(count).toBe(1);
   });
+
+  it("allows appends but rejects Mongoose updates and deletes", async () => {
+    const user = await (global as any).createTestUser({ email: "ledger-immutable@example.com" });
+    const order = await (global as any).createTestOrder(user, { paymentStatus: "PENDING", totalAmount: 50 });
+    const appended = await appendLedgerEntry({
+      paymentIntentId: "507f191e810c19729de860eb",
+      orderId: String(order._id),
+      gateway: "RAZORPAY",
+      eventType: "CAPTURE",
+      amount: 50,
+      currency: "INR",
+      gatewayEventId: "pay_immutable_1",
+      dedupeKey: "dedupe:immutable:one",
+    });
+    expect(appended).toEqual({ created: true });
+
+    const row = await LedgerEntry.findOne({ dedupeKey: "dedupe:immutable:one" });
+    expect(row).not.toBeNull();
+    await expect(LedgerEntry.updateOne({ _id: row!._id }, { $set: { amount: 999 } }))
+      .rejects.toThrow("LedgerEntry is append-only");
+    await expect(LedgerEntry.findOneAndUpdate({ _id: row!._id }, { $set: { amount: 999 } }))
+      .rejects.toThrow("LedgerEntry is append-only");
+    await expect(LedgerEntry.findOneAndReplace({ _id: row!._id }, { amount: 999 }))
+      .rejects.toThrow("LedgerEntry is append-only");
+    await expect(LedgerEntry.deleteOne({ _id: row!._id }))
+      .rejects.toThrow("LedgerEntry is append-only");
+    await expect(row!.deleteOne()).rejects.toThrow("LedgerEntry is append-only");
+    row!.amount = 999;
+    await expect(row!.save()).rejects.toThrow("LedgerEntry is append-only");
+    await expect(LedgerEntry.bulkWrite([{ updateOne: { filter: { _id: row!._id }, update: { $set: { amount: 999 } } } }] as any))
+      .rejects.toThrow("LedgerEntry is append-only");
+
+    await expect(LedgerEntry.findById(row!._id)).resolves.toMatchObject({ amount: 50 });
+  });
 });

@@ -64,6 +64,13 @@ interface Order {
   updatedAt: string;
 }
 
+interface OrdersPagination {
+  page: number;
+  limit: number;
+  total: number;
+  pages: number;
+}
+
 const OrdersPage: React.FC = () => {
   const navigate = useNavigate();
   const { tokens, isAuthenticated } = useSelector(
@@ -71,6 +78,7 @@ const OrdersPage: React.FC = () => {
   );
   const { t } = useLanguage();
   const [orders, setOrders] = useState<Order[]>([]);
+  const [pagination, setPagination] = useState<OrdersPagination>({ page: 1, limit: 20, total: 0, pages: 0 });
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedStatus, setSelectedStatus] = useState("");
@@ -83,12 +91,12 @@ const OrdersPage: React.FC = () => {
     fetchOrders();
   }, [isAuthenticated]);
 
-  const fetchOrders = async () => {
+  const fetchOrders = async (requestedPage = pagination.page) => {
     try {
       setIsLoading(true);
       setError(null);
 
-      const response = await fetch("/api/orders", {
+      const response = await fetch(`/api/orders?page=${requestedPage}&limit=${pagination.limit}`, {
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${tokens?.accessToken}`,
@@ -101,6 +109,14 @@ const OrdersPage: React.FC = () => {
 
       const data = await response.json();
       setOrders(data.orders || []);
+      if (data.pagination && Number.isFinite(Number(data.pagination.page))) {
+        setPagination({
+          page: Number(data.pagination.page),
+          limit: Number(data.pagination.limit) || pagination.limit,
+          total: Number(data.pagination.total) || 0,
+          pages: Number(data.pagination.pages) || 0,
+        });
+      }
     } catch (err) {
       console.error("Error fetching orders:", err);
       setError(t("orders.loadFailed"));
@@ -313,7 +329,7 @@ const OrdersPage: React.FC = () => {
             </div>
             <p className="text-gray-600 mb-4">{error}</p>
             <button
-              onClick={fetchOrders}
+              onClick={() => { void fetchOrders(); }}
               className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700"
             >
               {t("common.retry")}
@@ -517,6 +533,32 @@ const OrdersPage: React.FC = () => {
               </motion.div>
             ))}
           </div>
+        )}
+        {pagination.pages > 1 && !error && (
+          <nav className="mt-6 flex items-center justify-between rounded-lg bg-white px-4 py-3 shadow-sm" aria-label="Order pages">
+            <p className="text-sm text-gray-600">
+              {(pagination.page - 1) * pagination.limit + 1}–{Math.min(pagination.page * pagination.limit, pagination.total)} of {pagination.total}
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => fetchOrders(pagination.page - 1)}
+                disabled={isLoading || pagination.page <= 1}
+                className="rounded border border-gray-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Previous
+              </button>
+              <span className="self-center text-sm text-gray-600">Page {pagination.page} of {pagination.pages}</span>
+              <button
+                type="button"
+                onClick={() => fetchOrders(pagination.page + 1)}
+                disabled={isLoading || pagination.page >= pagination.pages}
+                className="rounded border border-gray-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Next
+              </button>
+            </div>
+          </nav>
         )}
       </div>
     </div>

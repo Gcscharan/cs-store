@@ -1,12 +1,14 @@
 import React, { useState } from "react";
 import { MapPin, Check, X, Navigation, Loader2, AlertCircle, MapPinOff } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { isPincodeDeliverable } from "@vyaparsetu-platform/shared-utils";
 import { useGeolocation } from "../hooks/useGeolocation";
 import { useLanguage } from "../contexts/LanguageContext";
+import { getAddressId } from "../utils/addressSelection";
+import { toApiUrl } from "../config/runtime";
 
 interface Address {
-  id: string;
+  id?: string;
+  _id?: string;
   label: string;
   city: string;
   state: string;
@@ -18,9 +20,19 @@ interface Address {
 interface ChooseLocationProps {
   isOpen: boolean;
   onClose: () => void;
-  onAddressSelect: (addressId: string) => void;
+  onAddressSelect: (addressId: string) => void | Promise<void>;
   addresses: Address[];
   defaultAddressId?: string | null;
+}
+
+function getLocationSettingsHintKey(): string {
+  const userAgent = navigator.userAgent;
+  if (/Safari/i.test(userAgent) && !/(Chrome|Chromium|CriOS|Edg|OPR)/i.test(userAgent)) {
+    return "location.safariSettingsPath";
+  }
+  if (/Firefox/i.test(userAgent)) return "location.firefoxSettingsPath";
+  if (/(Chrome|Chromium|CriOS|Edg|OPR)/i.test(userAgent)) return "location.chromiumSettingsPath";
+  return "location.genericSettingsPath";
 }
 
 const ChooseLocation: React.FC<ChooseLocationProps> = ({
@@ -32,15 +44,10 @@ const ChooseLocation: React.FC<ChooseLocationProps> = ({
 }) => {
   const navigate = useNavigate();
   const { t } = useLanguage();
+  const locationSettingsHintKey = getLocationSettingsHintKey();
   
-  // DEBUG: Log props received
-  console.log("[ChooseLocation] Props received:", {
-    isOpen,
-    addressesCount: addresses?.length,
-    addresses,
-    defaultAddressId,
-  });
   const [isDeliverableError, setIsDeliverableError] = useState<string>("");
+  const [selectionError, setSelectionError] = useState<string | null>(null);
   const {
     loading: isDetectingLocation,
     error: geoError,
@@ -48,9 +55,14 @@ const ChooseLocation: React.FC<ChooseLocationProps> = ({
     requestPosition,
   } = useGeolocation();
 
-  const handleAddressClick = (addressId: string) => {
-    onAddressSelect(addressId);
-    onClose();
+  const handleAddressClick = async (addressId: string) => {
+    setSelectionError(null);
+    try {
+      await onAddressSelect(addressId);
+      onClose();
+    } catch {
+      setSelectionError("Could not select this address. Please try again.");
+    }
   };
 
   const handleUseCurrentLocation = async () => {
@@ -66,13 +78,23 @@ const ChooseLocation: React.FC<ChooseLocationProps> = ({
 
     try {
       const response = await fetch(
-        `/api/location/reverse-geocode?lat=${latitude}&lng=${longitude}`
+        toApiUrl(`/location/reverse-geocode?lat=${latitude}&lng=${longitude}`),
+        { credentials: "include" }
       );
       const data = await response.json();
 
       if (data.success && data.data && data.data.pincode) {
         const detectedPincode = data.data.pincode;
-        const isDeliverable = isPincodeDeliverable(detectedPincode);
+        const serviceabilityResponse = await fetch(
+          toApiUrl(`/pincode/check/${detectedPincode}`),
+          { credentials: "include" }
+        );
+        const serviceability = serviceabilityResponse.ok
+          ? await serviceabilityResponse.json()
+          : null;
+        const isDeliverable = Boolean(
+          serviceability?.deliverable && serviceability?.state && serviceability?.postal_district
+        );
 
         if (!isDeliverable) {
           setIsDeliverableError(
@@ -94,10 +116,10 @@ const ChooseLocation: React.FC<ChooseLocationProps> = ({
         onClose();
         navigate("/addresses");
       } else {
-        console.warn("Location data incomplete from API");
+        setIsDeliverableError("Could not determine your address. Try again or enter it manually.");
       }
-    } catch (err) {
-      console.error("Reverse geocoding failed:", err);
+    } catch {
+      setIsDeliverableError("Could not determine your address. Try again or enter it manually.");
     }
   };
 
@@ -120,6 +142,12 @@ const ChooseLocation: React.FC<ChooseLocationProps> = ({
             </button>
           </div>
 
+          {(selectionError || isDeliverableError) && (
+            <div role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+              {selectionError || isDeliverableError}
+            </div>
+          )}
+
           {/* Saved Addresses */}
           <div className="space-y-3">
             <h4 className="text-sm font-medium text-gray-700">
@@ -127,12 +155,17 @@ const ChooseLocation: React.FC<ChooseLocationProps> = ({
             </h4>
             {addresses.length > 0 ? (
               <div className="space-y-2">
-                {addresses.map((addr) => (
-                  <div
-                    key={addr.id}
-                    onClick={() => handleAddressClick(addr.id)}
-                    className={`p-4 border rounded-lg cursor-pointer transition-all hover:shadow-md ${
-                      defaultAddressId === addr.id
+                {addresses.map((addr) => {
+                  const addressId = getAddressId(addr);
+                  const isDefault = Boolean(addressId && defaultAddressId && addressId === String(defaultAddressId));
+                  return (
+                  <button
+                    type="button"
+                    key={addressId || `${addr.label}-${addr.pincode}`}
+                    disabled={!addressId}
+                    onClick={() => addressId && void handleAddressClick(addressId)}
+                    className={`w-full text-left p-4 border rounded-lg cursor-pointer transition-all hover:shadow-md ${
+                      isDefault
                         ? "border-blue-200 bg-blue-50"
                         : "border-gray-200 bg-white hover:border-gray-300"
                     }`}
@@ -140,7 +173,7 @@ const ChooseLocation: React.FC<ChooseLocationProps> = ({
                     <div className="flex items-center space-x-3">
                       <MapPin
                         className={`h-5 w-5 flex-shrink-0 ${
-                          defaultAddressId === addr.id
+                          isDefault
                             ? "text-blue-600"
                             : "text-gray-400"
                         }`}
@@ -153,12 +186,12 @@ const ChooseLocation: React.FC<ChooseLocationProps> = ({
                           {addr.city}, {addr.state} - {addr.pincode}
                         </p>
                       </div>
-                      {defaultAddressId === addr.id && (
+                      {isDefault && (
                         <Check className="h-5 w-5 text-blue-600" />
                       )}
                     </div>
-                  </div>
-                ))}
+                  </button>
+                );})}
               </div>
             ) : (
               <div className="text-center py-8 text-gray-500">
@@ -204,7 +237,7 @@ const ChooseLocation: React.FC<ChooseLocationProps> = ({
                       {t("location.enableInSettings")}
                     </p>
                     <p className="text-xs text-amber-600 mt-1">
-                      {t("location.chromeSettingsPath")}
+                      {t(locationSettingsHintKey)}
                     </p>
                   </div>
                 </div>
@@ -216,7 +249,11 @@ const ChooseLocation: React.FC<ChooseLocationProps> = ({
               <div className="p-3 bg-gray-50 border border-gray-200 rounded-lg">
                 <div className="flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 text-gray-500 flex-shrink-0 mt-0.5" />
-                  <p className="text-sm text-gray-700">{geoError.message}</p>
+                  <p className="text-sm text-gray-700">
+                    {geoError.type === "timeout"
+                      ? "We couldn't get a current location. Try again or add your address manually below."
+                      : geoError.message}
+                  </p>
                 </div>
               </div>
             )}

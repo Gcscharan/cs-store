@@ -48,7 +48,7 @@ const mockUpdatedOrder = {
   ...mockOrder,
   status: 'CONFIRMED',
   orderStatus: 'CONFIRMED',
-  allowedActions: ['PACK'],
+  allowedActions: ['PACK', 'CANCEL'],
 };
 
 describe('Real-Time Synchronization Tests', () => {
@@ -59,10 +59,11 @@ describe('Real-Time Synchronization Tests', () => {
   describe('Socket Event Processing', () => {
     it('should process order status change events correctly', () => {
       const mockCallback = jest.fn();
+      let listener: (event: any) => void = () => { throw new Error('No socket listener registered'); };
       
       // Setup mock subscription
       (socketClient.subscribeToOrderStatusChanges as jest.Mock).mockImplementation((callback) => {
-        mockCallback.mockImplementation(callback);
+        listener = callback;
         return jest.fn(); // unsubscribe function
       });
 
@@ -80,7 +81,7 @@ describe('Real-Time Synchronization Tests', () => {
         order: mockUpdatedOrder,
       };
 
-      mockCallback(eventData);
+      listener(eventData);
 
       // Verify event was processed
       expect(mockCallback).toHaveBeenCalledWith(eventData);
@@ -89,10 +90,11 @@ describe('Real-Time Synchronization Tests', () => {
 
     it('should process order assignment events correctly', () => {
       const mockCallback = jest.fn();
+      let listener: (event: any) => void = () => { throw new Error('No socket listener registered'); };
       
       // Setup mock subscription
       (socketClient.subscribeToOrderAssignments as jest.Mock).mockImplementation((callback) => {
-        mockCallback.mockImplementation(callback);
+        listener = callback;
         return jest.fn(); // unsubscribe function
       });
 
@@ -108,7 +110,7 @@ describe('Real-Time Synchronization Tests', () => {
         order: { ...mockOrder, deliveryPartner: { name: 'John Doe', phone: '9876543210' } },
       };
 
-      mockCallback(eventData);
+      listener(eventData);
 
       // Verify event was processed
       expect(mockCallback).toHaveBeenCalledWith(eventData);
@@ -125,7 +127,7 @@ describe('Real-Time Synchronization Tests', () => {
       expect(result).toHaveLength(1);
       expect(result[0]._id).toBe(mockOrder._id);
       expect(result[0].status).toBe('CONFIRMED');
-      expect(result[0].allowedActions).toEqual(['PACK']);
+      expect(result[0].allowedActions).toEqual(['PACK', 'CANCEL']);
     });
 
     it('should update single order state correctly', () => {
@@ -133,7 +135,7 @@ describe('Real-Time Synchronization Tests', () => {
 
       expect(result._id).toBe(mockOrder._id);
       expect(result.status).toBe('CONFIRMED');
-      expect(result.allowedActions).toEqual(['PACK']);
+      expect(result.allowedActions).toEqual(['PACK', 'CANCEL']);
     });
 
     it('should preserve order data integrity during updates', () => {
@@ -150,9 +152,10 @@ describe('Real-Time Synchronization Tests', () => {
   describe('Timing Requirements', () => {
     it('should process socket events within performance bounds', () => {
       const mockCallback = jest.fn();
+      let listener: (event: any) => void = () => { throw new Error('No socket listener registered'); };
       
       (socketClient.subscribeToOrderStatusChanges as jest.Mock).mockImplementation((callback) => {
-        mockCallback.mockImplementation(callback);
+        listener = callback;
         return jest.fn();
       });
 
@@ -162,7 +165,7 @@ describe('Real-Time Synchronization Tests', () => {
       
       // Simulate rapid event processing
       for (let i = 0; i < 10; i++) {
-        mockCallback({
+        listener({
           orderId: `order-${i}`,
           from: 'CREATED',
           to: 'CONFIRMED',
@@ -231,9 +234,10 @@ describe('Real-Time Synchronization Tests', () => {
   describe('Error Handling', () => {
     it('should handle invalid socket events gracefully', () => {
       const mockCallback = jest.fn();
+      let listener: (event: any) => void = () => { throw new Error('No socket listener registered'); };
       
       (socketClient.subscribeToOrderStatusChanges as jest.Mock).mockImplementation((callback) => {
-        mockCallback.mockImplementation(callback);
+        listener = callback;
         return jest.fn();
       });
 
@@ -241,7 +245,7 @@ describe('Real-Time Synchronization Tests', () => {
 
       // Test with invalid event data
       expect(() => {
-        mockCallback({
+        listener({
           orderId: null,
           from: 'CREATED',
           to: 'CONFIRMED',
@@ -270,7 +274,7 @@ describe('Real-Time Synchronization Tests', () => {
       const initialOrder = mockOrder;
       
       // Simulate web admin action
-      const webUpdate = { ...initialOrder, status: 'CONFIRMED', allowedActions: ['PACK'] };
+      const webUpdate = { ...initialOrder, status: 'CONFIRMED', orderStatus: 'CONFIRMED', allowedActions: ['PACK', 'CANCEL'] };
       
       // Simulate mobile admin receiving the update
       const mobileState = updateSingleOrderState(initialOrder, webUpdate);
@@ -313,7 +317,7 @@ describe('Real-Time Synchronization Tests', () => {
       const result = updater([mockOrder]);
 
       expect(result[0].status).toBe('CONFIRMED');
-      expect(result[0].allowedActions).toEqual(['PACK']);
+      expect(result[0].allowedActions).toEqual(['PACK', 'CANCEL']);
     });
 
     it('should handle API response without order object', () => {

@@ -19,6 +19,15 @@ configure({
 const { TextEncoder, TextDecoder } = require('util');
 global.TextEncoder = TextEncoder;
 global.TextDecoder = TextDecoder;
+// jsdom omits Node immediates used by native animation cleanup.
+const immediateTimers = require('timers');
+global.setImmediate = immediateTimers.setImmediate;
+global.clearImmediate = immediateTimers.clearImmediate;
+
+// Render gradient children without loading Expo's native view manager.
+jest.mock('expo-linear-gradient', () => ({
+  LinearGradient: require('react-native').View,
+}));
 
 // Mock Alert
 jest.mock('react-native/Libraries/Alert/Alert', () => ({
@@ -35,6 +44,11 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
 
 // Mock Platform (must be before React Navigation)
 jest.mock('react-native/Libraries/Utilities/Platform', () => ({
+  default: {
+    OS: 'ios',
+    select: jest.fn((obj) => obj.ios || obj.default),
+    Version: 14,
+  },
   OS: 'ios',
   select: jest.fn((obj) => obj.ios || obj.default),
   Version: 14,
@@ -89,11 +103,14 @@ global.console = {
 };
 
 // Mock Dimensions
-jest.mock('react-native/Libraries/Utilities/Dimensions', () => ({
-  get: jest.fn(() => ({ width: 375, height: 812 })),
-  addEventListener: jest.fn(),
-  removeEventListener: jest.fn(),
-}));
+jest.mock('react-native/Libraries/Utilities/Dimensions', () => {
+  const dimensions = {
+    get: jest.fn(() => ({ width: 375, height: 812, scale: 2, fontScale: 1 })),
+    addEventListener: jest.fn(() => ({ remove: jest.fn() })),
+    removeEventListener: jest.fn(),
+  };
+  return { default: dimensions, ...dimensions };
+});
 
 // Mock PixelRatio (required for StyleSheet.create in jsdom environment)
 jest.mock('react-native/Libraries/Utilities/PixelRatio', () => {

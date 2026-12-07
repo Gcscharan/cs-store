@@ -21,7 +21,7 @@ import Razorpay from "razorpay";
 import { Order } from "../../../../models/Order";
 import { PaymentIntent } from "../../models/PaymentIntent";
 import type { IPaymentIntent } from "../../models/PaymentIntent";
-import { assertAllowedTransition } from "../paymentIntentStateMachine";
+import { assertAllowedTransition, isAllowedTransition } from "../paymentIntentStateMachine";
 import { applyFix, ANOMALY_SEVERITY } from "./fixEngine";
 import { razorpayLimiter, dbWriteLimiter } from "./concurrencyLimiter";
 import { logger } from "../../../../utils/logger";
@@ -168,10 +168,11 @@ async function handlePermanentFailure(
       // All DB writes happen inside this fix callback — audit-log-first invariant
       fix: async () => {
         // Mark PaymentIntent FAILED permanently with versioned update
+        assertAllowedTransition(intent.status, "FAILED");
         await PaymentIntent.updateOne(
           {
             _id: intent._id,
-            status: { $nin: ["CAPTURED", "FAILED", "CANCELLED", "EXPIRED"] },
+            status: intent.status,
           },
           {
             $set: {
@@ -214,22 +215,18 @@ async function handleLinkPath(
     razorpayOrderId: razorpayOrder.id,
   });
 
-  // Atomic compare-and-set: only write if gatewayOrderId still absent
-  const result = await PaymentIntent.updateOne(
-    {
-      _id: intent._id,
-      gatewayOrderId: { $exists: false },  // atomic guard
-      status: { $nin: ["CAPTURED", "FAILED", "CANCELLED", "EXPIRED"] },
-    },
-    {
-      $set: {
-        gatewayOrderId: razorpayOrder.id,
-        status: "GATEWAY_ORDER_CREATED",
-        lastScannedAt: new Date(),
-      },
-      $inc: { version: 1 },
-    }
-  );
+  // Preserve the current state unless the state machine permits the link transition.
+  const canTransition = isAllowedTransition(intent.status, "GATEWAY_ORDER_CREATED");
+  if (canTransition) assertAllowedTransition(intent.status, "GATEWAY_ORDER_CREATED");
+  const result = canTransition
+    ? await PaymentIntent.updateOne(
+        { _id: intent._id, gatewayOrderId: { $exists: false }, status: intent.status },
+        { $set: { gatewayOrderId: razorpayOrder.id, status: "GATEWAY_ORDER_CREATED", lastScannedAt: new Date() }, $inc: { version: 1 } }
+      )
+    : await PaymentIntent.updateOne(
+        { _id: intent._id, gatewayOrderId: { $exists: false }, status: intent.status },
+        { $set: { gatewayOrderId: razorpayOrder.id, lastScannedAt: new Date() }, $inc: { version: 1 } }
+      );
 
   if (result.modifiedCount === 0) {
     // Another worker already linked it — no-op
@@ -255,7 +252,7 @@ async function handleLinkPath(
       },
       afterState: {
         gatewayOrderId: razorpayOrder.id,
-        status: "GATEWAY_ORDER_CREATED",
+        status: canTransition ? "GATEWAY_ORDER_CREATED" : intent.status,
       },
       // No fix callback — DB write already applied above via atomic compare-and-set
       dryRun,

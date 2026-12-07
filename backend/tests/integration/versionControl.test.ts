@@ -12,6 +12,7 @@ import { ProductVersion } from '../../src/models/ProductVersion';
 import { User } from '../../src/models/User';
 import { versionService } from '../../src/services/versionService';
 import { createTestApp } from '../helpers/testApp';
+import { registerMongoIdentityFixture } from '../helpers/mongoIdentityFixtureStore';
 
 // Base URL prefix — admin routes are mounted at /api/admin
 const BASE = '/api/admin';
@@ -26,6 +27,7 @@ const createAdminAndToken = async (): Promise<string> => {
     role: 'admin',
     status: 'active',
   });
+  registerMongoIdentityFixture(user);
   adminUserId = user._id.toString();
   return jwt.sign(
     { userId: adminUserId },

@@ -4,7 +4,7 @@ import { Order } from '../../../models/Order';
 import { getRazorpayClient } from '../../../utils/razorpay';
 import { logger } from '../../../utils/logger';
 import { paymentMetricsService } from '../services/paymentMetricsService';
-import { finalizeOrderOnCapturedPayment } from '../services/orderPaymentFinalizer';
+import { finalizeCapturedOrderFromPolling } from '../services/webhookProcessor';
 
 /**
  * Payment Verification Controller
@@ -184,7 +184,7 @@ export const verifyPayment = async (req: Request, res: Response) => {
                   }
 
                   // Now finalize the order atomically
-                  const out = await finalizeOrderOnCapturedPayment({
+                  const out = await finalizeCapturedOrderFromPolling({
                     orderId: order._id.toString(),
                     razorpayOrderId: order.razorpayOrderId,
                     razorpayPaymentId: capturedPayment.id,

@@ -11,21 +11,54 @@ export interface LocationData {
 
 // Get current location using browser geolocation API
 export const getCurrentLocation = (): Promise<GeolocationPosition> => {
-  return new Promise((resolve, reject) => {
-    if (!navigator.geolocation) {
-      reject(new Error("Geolocation is not supported by this browser"));
-      return;
-    }
+  if (!navigator.geolocation) {
+    return Promise.reject(new Error("Geolocation is not supported by this browser"));
+  }
 
-    navigator.geolocation.getCurrentPosition(
-      (position) => resolve(position),
-      (error) => reject(error),
-      {
-        enableHighAccuracy: true,
-        timeout: 10000,
-        maximumAge: 300000, // 5 minutes
+  const requestPosition = (options: PositionOptions) => {
+    let watchdog: ReturnType<typeof setTimeout>;
+    const nativeRequest = new Promise<GeolocationPosition>((resolve, reject) => {
+      try {
+        navigator.geolocation.getCurrentPosition(resolve, reject, options);
+      } catch (error) {
+        reject(error);
       }
-    );
+    });
+    const hardTimeout = new Promise<never>((_, reject) => {
+      // Browser permission prompts can suspend getCurrentPosition beyond its
+      // native timeout. Bound the UI wait independently of that callback.
+      watchdog = setTimeout(() => {
+        reject(Object.assign(new Error("Location request timed out"), { code: 3 }));
+      }, (options.timeout ?? 10000) + 1500);
+    });
+
+    return Promise.race([nativeRequest, hardTimeout]).finally(() => clearTimeout(watchdog));
+  };
+
+  // A GPS-only fix can time out indoors or on desktop browsers. Retry with
+  // network/cached location so the address form can still be prefilled.
+  return requestPosition({
+    enableHighAccuracy: true,
+    timeout: 8000,
+    maximumAge: 30000,
+  }).catch((firstError: GeolocationPositionError) => {
+    console.warn("[geolocation] high-accuracy attempt failed", {
+      code: typeof firstError?.code === "number" ? firstError.code : "unknown",
+    });
+    if (firstError?.code === 1) throw firstError; // Permission denied is final.
+
+    return requestPosition({
+      enableHighAccuracy: false,
+      timeout: 12000,
+      maximumAge: 300000,
+    }).catch((fallbackError) => {
+      console.warn("[geolocation] coarse fallback failed", {
+        code: typeof (fallbackError as GeolocationPositionError)?.code === "number"
+          ? (fallbackError as GeolocationPositionError).code
+          : "unknown",
+      });
+      throw fallbackError;
+    });
   });
 };
 

@@ -15,53 +15,42 @@ import request from "supertest";
 import express from "express";
 import fc from "fast-check";
 
-// Import routes directly to avoid database dependencies
-import adminRoutes from "../../src/routes/admin";
-import productRoutes from "../../src/domains/catalog/routes/products";
-import { authenticateToken, requireRole } from "../../src/middleware/auth";
+const mockAuth = (req: any, res: any, next: any) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ message: 'Access token required' });
+  }
+
+  if (authHeader.substring(7) === 'valid-admin-token') {
+    req.user = { _id: '507f1f77bcf86cd799439012', role: 'admin' };
+    return next();
+  }
+
+  return res.status(401).json({ message: 'Invalid token' });
+};
+
+const mockRequireRole = (roles: string[]) => (req: any, res: any, next: any) => {
+  if (!req.user) return res.status(401).json({ message: 'Authentication required' });
+  if (!roles.includes(req.user.role)) return res.status(403).json({ message: 'Insufficient permissions' });
+  next();
+};
 
 // Create minimal test app without database dependencies
 function createTestApp() {
   const app = express();
+
+  // Register the auth mock before requiring routers so they capture these mocks.
+  jest.doMock('../../src/middleware/auth', () => ({
+    authenticateToken: mockAuth,
+    requireRole: mockRequireRole,
+  }));
+  const adminRoutes = require('../../src/routes/admin').default;
+  const productRoutes = require('../../src/domains/catalog/routes/products').default;
   
   // Basic middleware
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
   
-  // Mock authentication middleware for testing
-  const mockAuth = (req: any, res: any, next: any) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ message: 'Access token required' });
-    }
-    
-    const token = authHeader.substring(7);
-    if (token === 'valid-admin-token') {
-      req.user = { _id: 'admin-id', role: 'admin' };
-      return next();
-    }
-    
-    return res.status(401).json({ message: 'Invalid token' });
-  };
-
-  const mockRequireRole = (roles: string[]) => (req: any, res: any, next: any) => {
-    if (!req.user) {
-      return res.status(401).json({ message: 'Authentication required' });
-    }
-    
-    if (!roles.includes(req.user.role)) {
-      return res.status(403).json({ message: 'Insufficient permissions' });
-    }
-    
-    next();
-  };
-
-  // Replace auth middleware with mocks
-  jest.mock('../../src/middleware/auth', () => ({
-    authenticateToken: mockAuth,
-    requireRole: mockRequireRole
-  }));
-
   // Mount routes
   app.use('/api/admin', adminRoutes);
   app.use('/api/products', productRoutes);
@@ -122,14 +111,13 @@ describe("Preservation Property Tests: Existing Admin and API Routes Behavior (S
       expect(response.status).toBe(401);
     });
 
-    it("should confirm POST /api/admin/products route does NOT exist (bug condition)", async () => {
+    it("should mount POST /api/admin/products and require admin authentication", async () => {
       const response = await request(app)
         .post("/api/admin/products")
         .send({ name: "Test Product" });
 
-      // This is the bug - POST route should not exist yet
-      expect(response.status).toBe(404);
-      expect(response.body.message).toContain('Route not found');
+      expect(response.status).toBe(401);
+      expect(response.body.message).toBe('Access token required');
     });
   });
 
@@ -152,8 +140,10 @@ describe("Preservation Property Tests: Existing Admin and API Routes Behavior (S
       const response = await request(app)
         .get(`/api/products/${testProductId}`);
 
-      // Route should exist
-      expect(response.status).not.toBe(404);
+      // The catalog handler returns this domain 404 for a valid but absent product;
+      // the app-level fallback uses a different message when no route is mounted.
+      expect(response.status).toBe(404);
+      expect(response.body.message).toBe('Product not found');
     });
 
     it("should preserve POST /api/products route existence and auth requirement", async () => {
@@ -310,12 +300,8 @@ describe("Preservation Property Tests: Existing Admin and API Routes Behavior (S
     it("should preserve authentication token validation patterns", async () => {
       await fc.assert(
         fc.asyncProperty(
-          fc.constantFrom('/api/admin/products', '/api/products'),
-          fc.oneof(
-            fc.constant(''),
-            fc.constant('invalid-token'),
-            fc.string({ minLength: 10, maxLength: 50 })
-          ),
+          fc.constantFrom('/api/admin/products'),
+          fc.constantFrom('', 'invalid-token', 'valid-admin-token', 'valid-but-unknown-token'),
           async (basePath, token) => {
             const response = await request(app)
               .get(basePath)

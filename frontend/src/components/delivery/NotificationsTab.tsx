@@ -15,7 +15,7 @@ import {
 import { formatNotificationCopy } from "../../utils/notificationFormatter";
 
 interface Notification {
-  _id: string;
+  id: string;
   type: "order_assigned" | "order_completed" | "payment_received" | "system";
   title: string;
   message: string;
@@ -24,12 +24,15 @@ interface Notification {
   isRead: boolean;
   createdAt: string;
   orderId?: string;
+  deepLink?: string;
 }
 
 const NotificationsTab: React.FC = () => {
   const { tokens } = useSelector((state: RootState) => state.auth);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isUpdating, setIsUpdating] = useState(false);
   const [filter, setFilter] = useState<"all" | "orders" | "payments" | "system">("all");
 
   useEffect(() => {
@@ -44,7 +47,7 @@ const NotificationsTab: React.FC = () => {
         throw new Error("No authentication token available");
       }
 
-      const response = await fetch("/api/delivery/notifications", {
+      const response = await fetch("/api/notifications/v2?limit=50", {
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${tokens.accessToken}`,
@@ -52,53 +55,39 @@ const NotificationsTab: React.FC = () => {
       });
 
       if (!response.ok) {
-        // If endpoint doesn't exist, use mock data
-        const mockNotifications: Notification[] = [
-          {
-            _id: "1",
-            type: "order_assigned",
-            title: "New Order Assigned",
-            message: "You have a new delivery assignment.",
-            isRead: false,
-            createdAt: new Date().toISOString(),
-          },
-          {
-            _id: "2",
-            type: "payment_received",
-            title: "Payment Received",
-            message: "Payment of ₹150 received successfully.",
-            isRead: true,
-            createdAt: new Date(Date.now() - 3600000).toISOString(),
-          },
-          {
-            _id: "3",
-            type: "system",
-            title: "System Update",
-            message: "New features have been added to the delivery app",
-            isRead: true,
-            createdAt: new Date(Date.now() - 7200000).toISOString(),
-          },
-        ];
-        setNotifications(mockNotifications);
-        return;
+        throw new Error(`Unable to load notifications (${response.status})`);
       }
 
       const data = await response.json();
-      setNotifications(data.notifications || []);
-    } catch (err) {
-      console.error("Error fetching notifications:", err);
-      // Use mock data on error
-      const mockNotifications: Notification[] = [
-        {
-          _id: "1",
-          type: "order_assigned",
-          title: "New Order Assigned",
-          message: "You have a new delivery assignment.",
-          isRead: false,
-          createdAt: new Date().toISOString(),
-        },
-      ];
-      setNotifications(mockNotifications);
+      const rows = Array.isArray(data?.notifications) ? data.notifications : [];
+      setNotifications(rows.map((row: any) => {
+        const eventType = String(row?.eventType || "").toLowerCase();
+        const category = String(row?.category || "").toLowerCase();
+        const type: Notification["type"] = category === "payment" || eventType.includes("payment")
+          ? "payment_received"
+          : eventType.includes("completed") || eventType.includes("delivered")
+            ? "order_completed"
+            : category === "order" || category === "delivery" || eventType.includes("order") || eventType.includes("delivery")
+              ? "order_assigned"
+              : "system";
+        const deepLink = typeof row?.deepLink === "string" ? row.deepLink : undefined;
+        const orderId = deepLink?.match(/\/orders\/([^/?#]+)/)?.[1];
+        return {
+          id: String(row?.id || ""),
+          type,
+          title: String(row?.title || "Notification"),
+          message: String(row?.body || ""),
+          eventType: typeof row?.eventType === "string" ? row.eventType : undefined,
+          meta: row?.meta && typeof row.meta === "object" ? row.meta : undefined,
+          isRead: Boolean(row?.isRead),
+          createdAt: String(row?.createdAt || ""),
+          deepLink,
+          orderId,
+        };
+      }).filter((row: Notification) => Boolean(row.id)));
+      setLoadError(null);
+    } catch {
+      setLoadError("Notifications are unavailable right now.");
     } finally {
       setIsLoading(false);
     }
@@ -119,24 +108,45 @@ const NotificationsTab: React.FC = () => {
     }
   };
 
-  const markAsRead = (notificationId: string) => {
-    setNotifications((prev) =>
-      prev.map((notification) =>
-        notification._id === notificationId
-          ? { ...notification, isRead: true }
-          : notification
-      )
-    );
+  const markAsRead = async (notificationId: string) => {
+    if (!tokens?.accessToken) return false;
+    try {
+      const response = await fetch(`/api/notifications/${encodeURIComponent(notificationId)}/read`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${tokens.accessToken}` },
+      });
+      if (!response.ok) return false;
+      setNotifications((prev) => prev.map((notification) =>
+        notification.id === notificationId ? { ...notification, isRead: true } : notification
+      ));
+      return true;
+    } catch {
+      return false;
+    }
   };
 
-  const markAllAsRead = () => {
-    setNotifications((prev) =>
-      prev.map((notification) => ({ ...notification, isRead: true }))
-    );
+  const markAllAsRead = async () => {
+    if (!tokens?.accessToken || isUpdating) return;
+    setIsUpdating(true);
+    try {
+      const response = await fetch("/api/notifications/read-all", {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${tokens.accessToken}` },
+      });
+      if (!response.ok) throw new Error("Unable to update notifications");
+      setNotifications((prev) => prev.map((notification) => ({ ...notification, isRead: true })));
+    } catch {
+      setLoadError("Unable to update notifications. Please try again.");
+    } finally {
+      setIsUpdating(false);
+    }
   };
 
-  const handleNotificationClick = (notification: Notification) => {
-    markAsRead(notification._id);
+  const handleNotificationClick = async (notification: Notification) => {
+    if (!notification.isRead && !(await markAsRead(notification.id))) {
+      setLoadError("Unable to mark this notification as read. Please try again.");
+      return;
+    }
     
     // Navigate based on notification type
     // Note: Since we're in a tab system, we'll use window events to communicate with parent
@@ -183,7 +193,8 @@ const NotificationsTab: React.FC = () => {
             </h2>
             {notifications.some(n => !n.isRead) && (
               <button
-                onClick={markAllAsRead}
+                onClick={() => void markAllAsRead()}
+                disabled={isUpdating}
                 className="flex items-center gap-1 text-sm text-blue-600 hover:text-blue-700 font-medium"
               >
                 <CheckCheck className="h-4 w-4" />
@@ -215,7 +226,12 @@ const NotificationsTab: React.FC = () => {
         </div>
 
         <div className="divide-y divide-gray-200">
-          {filteredNotifications.length === 0 ? (
+          {loadError ? (
+            <div className="text-center py-8 px-4" role="alert">
+              <p className="text-red-700 mb-3">{loadError}</p>
+              <button onClick={() => void fetchNotifications()} className="text-blue-600 hover:underline font-medium">Retry</button>
+            </div>
+          ) : filteredNotifications.length === 0 ? (
             <div className="text-center py-8">
               <Bell className="h-12 w-12 text-gray-300 mx-auto mb-3" />
               <p className="text-gray-600">
@@ -233,7 +249,7 @@ const NotificationsTab: React.FC = () => {
 
               return (
                 <div
-                  key={notification._id}
+                  key={notification.id}
                   className={`p-4 hover:bg-gray-50 cursor-pointer transition-colors ${
                     !notification.isRead ? "bg-blue-50" : ""
                   }`}

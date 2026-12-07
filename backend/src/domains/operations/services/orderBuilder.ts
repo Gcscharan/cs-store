@@ -11,6 +11,7 @@ import { stableEventId } from "../../events/eventId";
 import { createOrderCreatedEvent } from "../../events/order.events";
 import { inventoryReservationService } from "../../orders/services/inventoryReservationService";
 import { calculateDeliveryFee } from "../../../utils/deliveryFeeCalculator";
+import { calculateProductPricingContext } from "./deliveryPricingService";
 import {
   applyDistrictOverride,
   resolvePincodeDetails,
@@ -20,6 +21,8 @@ import { checkDeliveryAvailability } from "../../../services/deliveryService";
 import { createRazorpayPaymentIntent } from "../../payments/services/paymentIntentService";
 import { PaymentIntent } from "../../payments/models/PaymentIntent";
 import { paymentMetricsService } from "../../payments/services/paymentMetricsService";
+import { stockMonitorService } from "../../../services/stockMonitorService";
+import { availableStock } from "../../orders/services/inventoryStockAdjustmentService";
 // Default GST rate (18%) - can be overridden via environment variable
 const DEFAULT_GST_RATE = Number(process.env.DEFAULT_GST_RATE || 18);
 
@@ -151,16 +154,51 @@ function generateCartHash(
 export async function createOrderFromCart(params: {
   userId: mongoose.Types.ObjectId;
   paymentMethod: PaymentMethod;
+  /** Explicit address selected at checkout. When supplied it must belong to userId. */
+  addressId?: string;
   upiVpa?: string;
+  couponCode?: string;
   idempotencyKey: string; // PHASE 5: Now required (no longer optional)
 }): Promise<CreateOrderFromCartResult> {
-  const { userId, paymentMethod, upiVpa, idempotencyKey } = params;
+  const { userId, paymentMethod, addressId, upiVpa, couponCode, idempotencyKey } = params;
 
   // Track order creation attempt (Task 8.2)
   paymentMetricsService.trackOrderCreationAttempt({
     userId: String(userId),
     idempotencyKey,
   });
+
+  // Replay an already committed request before validating the current cart.
+  // COD creation clears the cart in the same transaction, so a retry must be
+  // resolved by its key before the empty-cart check can reject it. The unique
+  // index and the in-transaction lookup below remain authoritative for races.
+  const priorOrder = await Order.findOne({ userId, idempotencyKey });
+  if (priorOrder) {
+    paymentMetricsService.trackOrderCreationIdempotentReturn({
+      orderId: String(priorOrder._id),
+      userId: String(userId),
+      idempotencyKey,
+      reason: "idempotency_key",
+    });
+
+    // Preserve the existing recovery path for an order whose UPI intent was
+    // interrupted after the order transaction committed.
+    if (paymentMethod === "upi" && !(priorOrder as any).razorpayOrderId) {
+      const pi = await createRazorpayPaymentIntent({
+        userId: String(userId),
+        orderId: String((priorOrder as any)._id),
+        idempotencyKey: `pi_${String((priorOrder as any)._id)}_${idempotencyKey}`,
+      });
+      await Order.findByIdAndUpdate(
+        (priorOrder as any)._id,
+        { $set: { razorpayOrderId: pi.razorpayOrderId, activePaymentIntentId: pi.paymentIntentId } },
+        { context: {} } as any
+      );
+      (priorOrder as any).razorpayOrderId = pi.razorpayOrderId;
+      (priorOrder as any).activePaymentIntentId = pi.paymentIntentId;
+    }
+    return { order: priorOrder, created: false };
+  }
 
   // ============================================================
   // PHASE 1: VALIDATION (NO TRANSACTION NEEDED)
@@ -190,60 +228,32 @@ export async function createOrderFromCart(params: {
     throw err;
   }
 
-  // ============================================================
-  // DEBUG: Trace user and addresses in checkout
-  // ============================================================
-  logger.info("\n" + "=".repeat(60));
-  logger.info("=== CHECKOUT DEBUG START ===");
-  logger.info("Checkout User ID:", user._id.toString());
-  logger.info("Total Addresses Count:", (user.addresses || []).length);
-  logger.info("All User Addresses:");
-  (user.addresses || []).forEach((addr: any, idx: number) => {
-    logger.info(`  [${idx}] ID: ${addr._id}`);
-    logger.info(`      Label: ${addr.label}`);
-    logger.info(`      isDefault: ${addr.isDefault}`);
-    logger.info(`      lat: ${addr.lat} (type: ${typeof addr.lat})`);
-    logger.info(`      lng: ${addr.lng} (type: ${typeof addr.lng})`);
-  });
-  logger.info("=".repeat(60));
-
-  const defaultAddress = (user.addresses || []).find((a: any) => a.isDefault);
-  
-  logger.info("\n=== DEFAULT ADDRESS SELECTION ===");
-  if (defaultAddress) {
-    logger.info("Found Default Address:");
-    logger.info("  ID:", defaultAddress._id?.toString());
-    logger.info("  Label:", defaultAddress.label);
-    logger.info("  isDefault:", defaultAddress.isDefault);
-    logger.info("  lat:", { lat: defaultAddress.lat, type: typeof defaultAddress.lat });
-    logger.info("  lng:", { lng: defaultAddress.lng, type: typeof defaultAddress.lng });
+  const addresses = user.addresses || [];
+  let selectedAddress: any;
+  if (addressId !== undefined) {
+    const requestedAddressId = String(addressId).trim();
+    if (!requestedAddressId) {
+      const err: any = new Error("Selected address is invalid");
+      err.statusCode = 400;
+      throw err;
+    }
+    selectedAddress = addresses.find((a: any) => String(a?._id || a?.id || "") === requestedAddressId);
+    if (!selectedAddress) {
+      const err: any = new Error("Selected address was not found for this account");
+      err.statusCode = 400;
+      throw err;
+    }
   } else {
-    logger.info("NO DEFAULT ADDRESS FOUND!");
-    logger.info("This means no address has isDefault: true");
-  }
-  logger.info("=== CHECKOUT DEBUG END ===");
-  logger.info("=".repeat(60) + "\n");
-
-  if (!defaultAddress) {
-    const err: any = new Error("Default address is required");
-    err.statusCode = 400;
-    throw err;
+    selectedAddress = addresses.find((a: any) => a.isDefault);
+    if (!selectedAddress) {
+      const err: any = new Error("Default address is required");
+      err.statusCode = 400;
+      throw err;
+    }
   }
 
   // Convert mongoose subdocument to plain object to ensure proper spread behavior
-  const addr = (defaultAddress as any).toObject ? (defaultAddress as any).toObject() : defaultAddress;
-
-  // DEBUG: Log the address being validated
-  logger.info("[ORDER VALIDATION] Address being validated:", JSON.stringify({
-    _id: addr._id,
-    name: addr.name,
-    pincode: addr.pincode,
-    lat: addr.lat,
-    lng: addr.lng,
-    latType: typeof addr.lat,
-    lngType: typeof addr.lng,
-    hasValidCoords: hasValidCoordinates(addr)
-  }, null, 2));
+  const addr = (selectedAddress as any).toObject ? (selectedAddress as any).toObject() : selectedAddress;
 
   // 3. Validate address fields
   const requiredStrings = [
@@ -280,21 +290,17 @@ export async function createOrderFromCart(params: {
   // 5a. Validate pincode is in serviceable area (ADDR-007)
   // This check prevents orders from outside our delivery zone
   if (!isPincodeServiceable(String(addr.pincode))) {
-    logger.error("[ORDER VALIDATION] FAILED - Pincode not serviceable:", addr.pincode);
     const err: any = new Error("Delivery not available to this pincode");
     err.statusCode = 400;
     throw err;
   }
-  logger.info("[ORDER VALIDATION] ✓ Pincode is serviceable:", addr.pincode);
 
   // 6. Validate coordinates
   if (!hasValidCoordinates(addr)) {
-    logger.error("[ORDER VALIDATION] FAILED - Invalid coordinates:", { lat: addr.lat, lng: addr.lng });
     const err: any = new Error("Address coordinates are missing");
     err.statusCode = 400;
     throw err;
   }
-  logger.info("[ORDER VALIDATION] ✓ Coordinates validated successfully");
 
   // 7. Validate pincode serviceability
   const resolved = await resolvePincodeDetails(String(addr.pincode));
@@ -412,6 +418,10 @@ export async function createOrderFromCart(params: {
 
   // 10. Calculate totals
   const subtotalBeforeTax = round2(orderItems.reduce((sum, it) => sum + Number(it.subtotal || 0), 0));
+  const pricingContext = await calculateProductPricingContext(
+    orderItems.map((item) => ({ subtotal: item.subtotal, gstRate: item.gstRate })),
+    couponCode,
+  );
 
   // Calculate GST
   // Seller state from environment (defaults to 'Telangana' for this business)
@@ -426,11 +436,14 @@ export async function createOrderFromCart(params: {
     buyerState
   );
 
-  const gstAmount = gstResult.gstAmount;
+  const gstAmount = pricingContext.gstAmount;
   const gstBreakdown = gstResult.breakdown;
   const totalTax = gstAmount;
 
-  // Calculate delivery fee using saved coordinates (NO re-geocoding)
+  const discount = pricingContext.discount;
+
+  // Calculate delivery fee using the same post-tax, post-discount product
+  // amount used by quote; delivery itself never qualifies for free delivery.
   let deliveryFeeDetails;
   try {
     deliveryFeeDetails = await calculateDeliveryFee(
@@ -440,7 +453,7 @@ export async function createOrderFromCart(params: {
         postal_district,
         admin_district,
       } as any,
-      subtotalBeforeTax
+      pricingContext.qualifyingSubtotal
     );
   } catch (feeError: any) {
     const err: any = new Error(feeError.message || 'Failed to calculate delivery fee');
@@ -449,18 +462,13 @@ export async function createOrderFromCart(params: {
   }
 
   if (!deliveryFeeDetails) {
-    if (process.env.NODE_ENV === "test") {
-      deliveryFeeDetails = { finalFee: 30, distance: 5, coordsSource: "saved" } as any;
-    } else {
-      const err: any = new Error('Failed to calculate delivery fee');
-      err.statusCode = 400;
-      throw err;
-    }
+    const err: any = new Error('Failed to calculate delivery fee');
+    err.statusCode = 503;
+    throw err;
   }
 
   const deliveryFee = Number((deliveryFeeDetails as any).finalFee || 0);
-  const discount = 0;
-  const grandTotal = round2(Math.max(0, subtotalBeforeTax + gstAmount + deliveryFee - discount));
+  const grandTotal = round2(pricingContext.qualifyingSubtotal + deliveryFee);
 
   const addressSnapshot = {
     name: String(addr.name).trim(),
@@ -486,12 +494,10 @@ export async function createOrderFromCart(params: {
     !Number.isFinite(addressSnapshot.lat) ||
     !Number.isFinite(addressSnapshot.lng)
   ) {
-    logger.error("[ORDER VALIDATION] KILL-SWITCH triggered - Invalid coordinates in snapshot:", addressSnapshot);
     const err: any = new Error("Address coordinates are missing");
     err.statusCode = 400;
     throw err;
   }
-  logger.info("[ORDER VALIDATION] ✓ Kill-switch passed - coordinates confirmed:", { lat: addressSnapshot.lat, lng: addressSnapshot.lng });
 
   // ============================================================
   // PHASE 1.5: CART HASH GENERATION (BEFORE TRANSACTION)
@@ -533,9 +539,8 @@ export async function createOrderFromCart(params: {
     const orderStatus = OrderStatus.CREATED;
     const paymentStatus = "PENDING";
 
-    // Fast-path idempotency check inside the transaction with session lock.
-    // This catches the common case (retry of a completed request) cheaply,
-    // before doing any order construction work.
+    // Recheck inside the transaction to close the race between the outer
+    // replay lookup and another request committing the same idempotency key.
     // PHASE 5: idempotencyKey is now always present (required parameter)
     const existing = await Order.findOne({ userId, idempotencyKey }, null, { session: s });
     if (existing) {
@@ -557,7 +562,6 @@ export async function createOrderFromCart(params: {
       !Number.isFinite(addressSnapshot.lat) ||
       !Number.isFinite(addressSnapshot.lng)
     ) {
-      logger.error("[ORDER CREATION] BLOCKED - Invalid coordinates in addressSnapshot:", addressSnapshot);
       const err: any = new Error("Address coordinates are missing");
       err.statusCode = 400;
       throw err;
@@ -614,8 +618,8 @@ export async function createOrderFromCart(params: {
       await order.save({ session: s });
     } catch (saveError: any) {
       logger.error('❌ [OrderBuilder] Order save failed:', {
-        error: saveError.message,
-        validationErrors: saveError.errors,
+        errorName: saveError?.name || 'Error',
+        errorCode: saveError?.code,
       });
       throw saveError;
     }
@@ -778,6 +782,39 @@ export async function createOrderFromCart(params: {
         paymentIntentId: pi.paymentIntentId,
         wasRecovery: !created,
       });
+    }
+
+    // Evaluate sellable stock only after the order/reservation transaction commits.
+    // The physical stock counter remains unchanged at placement; reservations reduce
+    // available stock until payment commits them.
+    if (created) {
+      try {
+        const items = Array.isArray((order as any).items) ? (order as any).items : [];
+        const productIds = Array.from(new Set(
+          items.map((item: any) => String(item?.productId || "")).filter(Boolean)
+        ));
+        const products = await Product.find({ _id: { $in: productIds } })
+          .select("_id stock reservedStock")
+          .lean();
+
+        for (const product of products) {
+          const productId = String((product as any)._id);
+          const level = availableStock((product as any).stock, (product as any).reservedStock).availableStock;
+          try {
+            await stockMonitorService.evaluateStockLevel(productId, level);
+          } catch (monitorError: any) {
+            logger.warn("[OrderBuilder] Stock monitoring failed (non-blocking)", {
+              productId,
+              error: monitorError?.message || String(monitorError),
+            });
+          }
+        }
+      } catch (monitorReadError: any) {
+        logger.warn("[OrderBuilder] Unable to read available stock for monitoring (non-blocking)", {
+          orderId: String((order as any)._id),
+          error: monitorReadError?.message || String(monitorReadError),
+        });
+      }
     }
 
     return { order, created } as CreateOrderFromCartResult;

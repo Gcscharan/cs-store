@@ -98,7 +98,7 @@ const AdminOrdersScreen: React.FC = () => {
     console.log('[SOCKET_EVENT_RECEIVED] Registering socket listeners (once)');
 
     const unsubscribeStatusChanges = socketClient.subscribeToOrderStatusChanges((ev: OrderStatusChangedData) => {
-      console.log('[SOCKET_EVENT_RECEIVED] order status change', { orderId: ev.orderId, from: ev.from, to: ev.to });
+      console.log('[SOCKET_EVENT_RECEIVED] order status change', { from: ev.from, to: ev.to });
 
       if (!ev.order) return;
 
@@ -127,7 +127,7 @@ const AdminOrdersScreen: React.FC = () => {
     });
 
     const unsubscribeAssignments = socketClient.subscribeToOrderAssignments((ev: OrderAssignedData) => {
-      console.log('[SOCKET_EVENT_RECEIVED] order assigned', { orderId: ev.orderId });
+      console.log('[SOCKET_EVENT_RECEIVED] order assigned');
 
       if (!ev.order) return;
 

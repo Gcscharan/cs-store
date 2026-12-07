@@ -395,7 +395,9 @@ const NotificationPreferencesPage: React.FC = () => {
       setSettings(nextSettings);
   
       // Save entire preferences to backend immediately
-      await updatePreferences({ preferences: nextSettings }).unwrap();
+      // The RTK endpoint wraps this full preferences object in the backend's
+      // required `{ preferences }` request shape.
+      await updatePreferences(nextSettings).unwrap();
   
       // Show success indication
       showSuccess(t("notifications.preferencesUpdated"));

@@ -33,11 +33,25 @@ export const inventoryReservationService = {
     const now = new Date();
     const expiresAt = new Date(Date.now() + Number(ttlMs || 15 * 60_000));
 
-    for (const it of items) {
-      const qty = normalizeQty(it.qty);
-      if (!it.productId || qty <= 0) {
+    // A cart may contain the same product more than once (for example, merged
+    // guest and signed-in cart lines). Reservations are unique per product and
+    // order, so combine those lines before applying the stock delta.
+    const qtyByProduct = new Map<string, { productId: mongoose.Types.ObjectId; qty: number }>();
+    for (const item of items) {
+      const qty = Number(item.qty);
+      if (!item.productId || !Number.isFinite(qty) || qty <= 0) {
         throw new InventoryReservationConflictError("Invalid reservation item");
       }
+      const key = String(item.productId);
+      const combinedQty = (qtyByProduct.get(key)?.qty || 0) + qty;
+      if (!Number.isFinite(combinedQty)) {
+        throw new InventoryReservationConflictError("Invalid reservation quantity");
+      }
+      qtyByProduct.set(key, { productId: item.productId, qty: combinedQty });
+    }
+
+    for (const it of qtyByProduct.values()) {
+      const qty = it.qty;
 
       // Idempotency + retry safety:
       // - If a reservation already exists for (orderId, productId) and is ACTIVE/COMMITTED, do nothing.
@@ -69,12 +83,54 @@ export const inventoryReservationService = {
         const st = String((existing as any)?.status || "").toUpperCase();
         if (st === "ACTIVE" || st === "COMMITTED") {
           if (st === "ACTIVE") {
-            // Refresh TTL for in-flight checkout attempts without changing reservedStock.
-            await InventoryReservation.updateOne(
-              { _id: (existing as any)._id, status: "ACTIVE" },
+            const existingQty = normalizeQty((existing as any).qty);
+            if (!Number.isFinite(existingQty) || existingQty <= 0) {
+              throw new InventoryReservationConflictError("Invalid existing reservation quantity");
+            }
+
+            const delta = qty - existingQty;
+
+            // A refreshed payment attempt can have a different cart quantity. Keep the
+            // reservation record and Product.reservedStock in sync in this transaction.
+            // The product predicate prevents an increase from reserving unavailable stock;
+            // a decrease also checks for drift instead of silently clamping the invariant.
+            if (delta !== 0) {
+              const productFilter: Record<string, unknown> = { _id: it.productId };
+              if (delta > 0) {
+                productFilter.$expr = {
+                  $gte: [
+                    { $subtract: ["$stock", { $ifNull: ["$reservedStock", 0] }] },
+                    delta,
+                  ],
+                };
+              } else {
+                productFilter.$expr = {
+                  $gte: [{ $ifNull: ["$reservedStock", 0] }, -delta],
+                };
+              }
+
+              const productUpdate = await Product.updateOne(
+                productFilter,
+                { $inc: { reservedStock: delta } },
+                { session }
+              );
+              if (Number((productUpdate as any).modifiedCount) !== 1) {
+                throw new InventoryReservationConflictError(
+                  delta > 0 ? "Insufficient stock" : "Inventory reservation state changed"
+                );
+              }
+            }
+
+            const refreshed = await InventoryReservation.updateOne(
+              { _id: (existing as any)._id, status: "ACTIVE", qty: existingQty },
               { $set: { expiresAt, qty } },
               { session }
             );
+            if (Number((refreshed as any).modifiedCount) !== 1) {
+              // The product delta above must roll back with this transaction if another
+              // worker changed the reservation between the read and this conditional write.
+              throw new InventoryReservationConflictError("Inventory reservation changed concurrently");
+            }
           }
           continue;
         }
@@ -168,6 +224,9 @@ export const inventoryReservationService = {
 
     for (const r of reservations) {
       const qty = normalizeQty((r as any).qty);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        throw new InventoryReservationConflictError("Invalid reservation quantity");
+      }
       const changed = await InventoryReservation.updateOne(
         { _id: (r as any)._id, status: "ACTIVE" },
         { $set: { status: "COMMITTED", committedAt: now } },
@@ -223,40 +282,35 @@ export const inventoryReservationService = {
     const now = new Date();
 
     for (const r of reservations) {
+      const qty = normalizeQty((r as any).qty);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        throw new InventoryReservationConflictError("Invalid reservation quantity");
+      }
+
+      // Do not clamp a counter below zero: that would hide a reservation drift
+      // and could make available stock appear larger than it is. A failed
+      // conditional update aborts the caller's transaction and preserves both
+      // the ACTIVE reservation and its stock counter for investigation/retry.
+      const productUpdate = await Product.updateOne(
+        {
+          _id: (r as any).productId,
+          $expr: { $gte: [{ $ifNull: ["$reservedStock", 0] }, qty] },
+        },
+        { $inc: { reservedStock: -qty } },
+        { session }
+      );
+      if (Number((productUpdate as any).modifiedCount) !== 1) {
+        throw new InventoryReservationConflictError("Reserved stock is lower than the active reservation");
+      }
+
       const changed = await InventoryReservation.updateOne(
-        { _id: (r as any)._id, status: "ACTIVE" },
+        { _id: (r as any)._id, status: "ACTIVE", qty },
         { $set: { status: "RELEASED", releasedAt: now } },
         { session }
       );
-
       if (Number((changed as any).modifiedCount) !== 1) {
-        continue;
+        throw new InventoryReservationConflictError("Inventory reservation changed concurrently");
       }
-
-      const qty = normalizeQty((r as any).qty);
-      // DB-level safety: clamp reservedStock so it can never go below 0, even under retries
-      // or concurrent releases/sweeper runs.
-      await Product.updateOne(
-        { _id: (r as any).productId },
-        [
-          {
-            $set: {
-              reservedStock: {
-                $max: [
-                  0,
-                  {
-                    $subtract: [
-                      { $ifNull: ["$reservedStock", 0] },
-                      qty,
-                    ],
-                  },
-                ],
-              },
-            },
-          },
-        ] as any,
-        { session }
-      );
     }
 
     return { released: true };
@@ -276,6 +330,13 @@ export const inventoryReservationService = {
 
     if (committed.length === 0) {
       return { restored: false };
+    }
+
+    for (const reservation of committed) {
+      const qty = normalizeQty((reservation as any).qty);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        throw new InventoryReservationConflictError("Invalid committed reservation quantity");
+      }
     }
 
     const uniqueKey = `${String(orderId)}:${reason}`;
@@ -310,11 +371,14 @@ export const inventoryReservationService = {
 
     for (const r of committed) {
       const qty = normalizeQty((r as any).qty);
-      await Product.updateOne(
+      const restored = await Product.updateOne(
         { _id: (r as any).productId },
         { $inc: { stock: qty } },
         { session }
       );
+      if (Number((restored as any).modifiedCount) !== 1) {
+        throw new InventoryReservationConflictError("Product missing while restoring committed inventory");
+      }
     }
 
     await InventoryReservation.updateMany(

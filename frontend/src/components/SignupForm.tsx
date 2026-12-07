@@ -325,71 +325,91 @@ const SignupForm: React.FC<SignupFormProps> = ({ prefilledCredentials }) => {
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 20 }}
+      initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
-      className="max-w-md mx-auto bg-white p-6 rounded-lg shadow-md"
+      className="w-full"
     >
-      <h2 className="text-2xl font-bold text-center mb-6">{t("auth.createAccount")}</h2>
+      <div className="mb-8">
+        <p className="text-sm font-semibold uppercase tracking-[0.16em] text-blue-700">Get started for free</p>
+        <h2 className="mt-2 text-3xl font-bold tracking-tight text-slate-950 sm:text-[34px]">{t("auth.createAccount")}</h2>
+        <p className="mt-2 text-sm leading-6 text-slate-500">Add your details and verify your mobile number to get started.</p>
+      </div>
 
       {loginInfo && (
-        <p className="text-blue-600 text-sm mb-3">{loginInfo}</p>
+        <p role="status" className="mb-4 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">{loginInfo}</p>
       )}
 
       <form onSubmit={handleSubmit} className="space-y-4">
         {/* Name */}
         <div>
-          <label className="block text-sm font-medium text-gray-700">
+          <label htmlFor="signup-name" className="block text-sm font-semibold text-slate-700">
             {t("auth.name")}
           </label>
           <input
+            id="signup-name"
             type="text"
             name="name"
+            autoComplete="name"
+            required
             value={formData.name}
             onChange={handleInputChange}
-            className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+            aria-invalid={Boolean(errors.name)}
+            aria-describedby={errors.name ? "signup-name-error" : undefined}
+            className="mt-2 block w-full rounded-xl border border-slate-300 bg-white px-4 py-3.5 text-[15px] text-slate-900 shadow-sm outline-none transition placeholder:text-slate-400 hover:border-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-50"
             placeholder={t("auth.namePlaceholder")}
             disabled={isLoading || isOtpLoading}
           />
           {errors.name && (
-            <p className="text-red-500 text-sm mt-1">{errors.name}</p>
+            <p id="signup-name-error" className="mt-1.5 text-sm text-red-600">{errors.name}</p>
           )}
         </div>
 
         {/* Email */}
         <div>
-          <label className="block text-sm font-medium text-gray-700">
+          <label htmlFor="signup-email" className="block text-sm font-semibold text-slate-700">
             {t("auth.email")}
           </label>
           <input
+            id="signup-email"
             type="email"
             name="email"
+            autoComplete="email"
+            required
             value={formData.email}
             onChange={handleInputChange}
-            className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+            aria-invalid={Boolean(errors.email)}
+            aria-describedby={errors.email ? "signup-email-error" : undefined}
+            className="mt-2 block w-full rounded-xl border border-slate-300 bg-white px-4 py-3.5 text-[15px] text-slate-900 shadow-sm outline-none transition placeholder:text-slate-400 hover:border-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-50"
             placeholder={t("auth.emailPlaceholder")}
             disabled={isLoading || isOtpLoading}
           />
           {errors.email && (
-            <p className="text-red-500 text-sm mt-1">{errors.email}</p>
+            <p id="signup-email-error" className="mt-1.5 text-sm text-red-600">{errors.email}</p>
           )}
         </div>
 
         {/* Phone + Verify button (inline) */}
         <div>
-          <label className="block text-sm font-medium text-gray-700">
+          <label htmlFor="signup-phone" className="block text-sm font-semibold text-slate-700">
             {t("auth.mobileNumber")}
           </label>
 
-          <div className="flex gap-2 mt-1 items-center">
+          <div className="mt-2 flex items-stretch gap-2">
             <input
+              id="signup-phone"
               type="tel"
               name="phone"
+              autoComplete="tel-national"
+              inputMode="numeric"
+              required
               value={formData.phone}
               onChange={handleInputChange}
-              className={`flex-1 px-3 py-2 border rounded-md focus:outline-none focus:ring-2 ${
+              aria-invalid={Boolean(errors.phone)}
+              aria-describedby={errors.phone ? "signup-phone-error" : "signup-phone-hint"}
+              className={`min-w-0 flex-1 rounded-xl border bg-white px-4 py-3.5 text-[15px] text-slate-900 shadow-sm outline-none transition placeholder:text-slate-400 focus:ring-4 ${
                 errors.phone
-                  ? "border-red-500 focus:ring-red-500"
-                  : "border-gray-300 focus:ring-blue-500"
+                  ? "border-red-400 focus:border-red-500 focus:ring-red-100"
+                  : "border-slate-300 hover:border-slate-400 focus:border-blue-500 focus:ring-blue-100"
               }`}
               placeholder={t("auth.mobilePlaceholder")}
               maxLength={10}
@@ -400,7 +420,7 @@ const SignupForm: React.FC<SignupFormProps> = ({ prefilledCredentials }) => {
             {phoneOtpVerified ? (
               <div
                 aria-live="polite"
-                className="inline-flex items-center px-3 py-2 bg-green-50 border border-green-200 text-green-700 rounded-md text-sm"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 text-sm font-semibold text-emerald-700"
               >
                 ✓ {t("auth.verified")}
               </div>
@@ -409,7 +429,7 @@ const SignupForm: React.FC<SignupFormProps> = ({ prefilledCredentials }) => {
                 type="button"
                 onClick={handleSendPhoneOtp}
                 disabled={!formData.phone || formData.phone.length !== 10 || isOtpLoading}
-                className="inline-flex items-center px-3 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white font-medium rounded-md text-sm transition-colors"
+                className="inline-flex shrink-0 items-center justify-center rounded-xl bg-blue-700 px-4 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:cursor-not-allowed disabled:bg-slate-300"
               >
                 {isOtpLoading && !phoneOtpSent ? t("auth.sending") : t("auth.verify")}
               </button>
@@ -417,8 +437,9 @@ const SignupForm: React.FC<SignupFormProps> = ({ prefilledCredentials }) => {
           </div>
 
           {errors.phone && (
-            <p className="text-red-500 text-sm mt-1">{errors.phone}</p>
+            <p id="signup-phone-error" className="mt-1.5 text-sm text-red-600">{errors.phone}</p>
           )}
+          {!errors.phone && <p id="signup-phone-hint" className="mt-1.5 text-xs text-slate-500">We’ll send a one-time code to confirm your number.</p>}
 
           {/* OTP input + Submit button (appears only after OTP is sent and not yet verified) */}
           {phoneOtpSent && !phoneOtpVerified && (
@@ -426,11 +447,13 @@ const SignupForm: React.FC<SignupFormProps> = ({ prefilledCredentials }) => {
               <input
                 type="text"
                 inputMode="numeric"
+                autoComplete="one-time-code"
+                aria-label={t("auth.otpPlaceholder")}
                 value={phoneOtp}
                 onChange={(e) =>
                   setPhoneOtp(e.target.value.replace(/\D/g, "").slice(0, 6))
                 }
-                className="flex-1 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="min-w-0 flex-1 rounded-xl border border-slate-300 px-4 py-3 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
                 placeholder={t("auth.otpPlaceholder")}
                 maxLength={6}
                 disabled={isOtpLoading || isLoading}
@@ -440,7 +463,7 @@ const SignupForm: React.FC<SignupFormProps> = ({ prefilledCredentials }) => {
                 type="button"
                 onClick={handleVerifyPhoneOtp}
                 disabled={phoneOtp.length !== 6 || isOtpLoading}
-                className="px-3 py-2 bg-green-600 hover:bg-green-700 disabled:bg-gray-400 text-white font-medium rounded-md transition-colors"
+                className="rounded-xl bg-emerald-600 px-4 py-3 font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
               >
                 {isOtpLoading ? t("auth.submitting") : t("auth.submit")}
               </button>
@@ -471,27 +494,27 @@ const SignupForm: React.FC<SignupFormProps> = ({ prefilledCredentials }) => {
 
           {/* OTP verification success/failure messages */}
           {phoneOtpVerified && (
-            <div className="mt-3 p-3 bg-green-50 border border-green-200 rounded-md">
-              <p className="text-green-700 text-sm font-medium">
+            <div role="status" className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5">
+              <p className="text-sm font-medium text-emerald-800">
                 ✓ {t("auth.mobileVerified")}
               </p>
             </div>
           )}
 
           {otpError && !phoneOtpVerified && (
-            <p className="text-red-500 text-sm mt-2">{otpError}</p>
+            <p role="alert" className="mt-2 text-sm text-red-600">{otpError}</p>
           )}
         </div>
 
         {/* General Error */}
         {errors.general && (
-          <p className="text-red-500 text-sm mt-1">{errors.general}</p>
+          <p role="alert" className="mt-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{errors.general}</p>
         )}
 
         <button
           type="submit"
           disabled={isLoading}
-          className="w-full bg-blue-600 text-white py-2 px-4 rounded-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50"
+          className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-blue-700 px-5 py-3.5 text-[15px] font-semibold text-white shadow-[0_8px_18px_-8px_rgba(29,78,216,0.8)] transition hover:-translate-y-0.5 hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:translate-y-0 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {isLoading ? t("auth.creatingAccount") : t("auth.createAccount")}
         </button>

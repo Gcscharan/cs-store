@@ -37,7 +37,14 @@ function walkTsFiles(rootDir: string): string[] {
 
     for (const ent of entries) {
       const name = ent.name;
-      if (name === "node_modules" || name === "dist" || name === "coverage" || name === ".git") continue;
+      if (
+        name === "node_modules" ||
+        name === "dist" ||
+        name === "coverage" ||
+        name === ".git" ||
+        name === "tests" ||
+        name === "__tests__"
+      ) continue;
 
       const full = path.join(dir, name);
       if (ent.isDirectory()) {
@@ -107,6 +114,17 @@ function main(): void {
         continue;
       }
 
+      // Conditional releases and expiry cleanup are also safe when the same
+      // Product.updateOne filter atomically requires reservedStock >= qty.
+      // The `$expr` guard and decrement must belong to that same update call.
+      const updateStart = content.lastIndexOf("Product.updateOne(", idx);
+      const updateContext = updateStart >= 0 ? content.slice(updateStart, idx) : "";
+      const hasAtomicFloorGuard =
+        updateContext.includes("$expr") &&
+        updateContext.includes("$gte") &&
+        updateContext.includes("reservedStock");
+      if (hasAtomicFloorGuard) continue;
+
       violations.push({ file: rel, line: indexToLine(content, idx) });
     }
 
@@ -116,9 +134,9 @@ function main(): void {
   if (violations.length > 0) {
     console.error("\n[CI INVARIANT FAILED] Illegal reservedStock decrement detected");
     console.error(
-      "Found `$inc` operations that decrement `reservedStock`. This is forbidden because it can underflow under retries/concurrency.\n" +
-        "Only one exception is allowed: inventoryReservationService.commitReservationsForOrder() (guarded commit).\n" +
-        `Allowed file: ${ALLOWED_FILE} (only within ${COMMIT_ANCHOR}())\n`
+      "Found `$inc` operations that decrement `reservedStock` without an atomic floor guard.\n" +
+        "Decrements must be inside commitReservationsForOrder() or a Product.updateOne whose filter atomically requires reservedStock >= qty.\n" +
+        `Guarded commit path: ${ALLOWED_FILE} (${COMMIT_ANCHOR}())\n`
     );
 
     const sorted = violations

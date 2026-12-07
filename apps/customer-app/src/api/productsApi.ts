@@ -1,5 +1,6 @@
 import { baseApi } from './baseApi';
 import type { Product, PaginatedResponse, SearchProductsParams } from '../types';
+import { normalizeProductListResponse, normalizeSearchProductsResponse } from '../utils/searchResponse';
 
 export type { Product };
 
@@ -12,8 +13,11 @@ export const productsApi = baseApi.injectEndpoints({
       category?: string; 
       search?: string;
       sort?: string;
+      sortBy?: string;
+      sortOrder?: 'asc' | 'desc';
       minPrice?: number;
       maxPrice?: number;
+      rating?: number;
       featured?: boolean;
     } | undefined>({
       query: (params) => ({
@@ -25,11 +29,15 @@ export const productsApi = baseApi.injectEndpoints({
           category: params?.category,
           search: params?.search,
           sort: params?.sort,
+          sortBy: params?.sortBy,
+          sortOrder: params?.sortOrder,
           minPrice: params?.minPrice,
           maxPrice: params?.maxPrice,
+          rating: params?.rating,
           featured: params?.featured,
         },
       }),
+      transformResponse: (response: unknown) => normalizeProductListResponse<Product>(response),
       providesTags: ['Products'],
     }),
     getCategories: builder.query<{ categories: { name: string; count: number }[] }, void>({
@@ -43,7 +51,7 @@ export const productsApi = baseApi.injectEndpoints({
         url: `/products/${id}`,
         method: 'GET',
       }),
-      providesTags: ['Product'],
+      providesTags: (_result, _error, id) => ['Products', { type: 'Product' as const, id }],
     }),
     getSimilarProducts: builder.query<{ products: Product[] }, { id: string; limit?: number }>({
       query: ({ id, limit = 6 }) => ({
@@ -59,6 +67,7 @@ export const productsApi = baseApi.injectEndpoints({
         method: 'GET',
         params: { q, page, limit, sortBy, sortOrder, minPrice, maxPrice, category, rating },
       }),
+      transformResponse: (response: unknown) => normalizeSearchProductsResponse<Product>(response),
       providesTags: ['Products'],
     }),
   }),

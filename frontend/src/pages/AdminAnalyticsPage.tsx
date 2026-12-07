@@ -6,15 +6,23 @@ import toast from "react-hot-toast";
 import { toApiUrl } from "../config/runtime";
 import {
   ArrowLeft,
-  BarChart3,
-  TrendingUp,
   DollarSign,
   ShoppingCart,
   Users,
   Package,
-  Calendar,
   Download,
 } from "lucide-react";
+
+const toDateInput = (date: Date) => {
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 10);
+};
+
+const csvCell = (value: unknown) => {
+  let text = String(value ?? "");
+  if (/^[\u0000-\u0020]*[=+\-@]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+};
 
 const AdminAnalyticsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -26,6 +34,8 @@ const AdminAnalyticsPage: React.FC = () => {
     totalOrders: 0,
     totalUsers: 0,
     totalProducts: 0,
+    avgOrderValue: 0,
+    ordersByStatus: [] as { status: string; count: number; value: number }[],
     monthlyRevenue: [] as { month: string; revenue: number }[],
     topProducts: [] as { name: string; sales: number; revenue: number }[],
     recentOrders: [] as {
@@ -35,81 +45,105 @@ const AdminAnalyticsPage: React.FC = () => {
       status: string;
     }[],
   });
+  const [dateRange, setDateRange] = useState(() => ({
+    from: toDateInput(new Date(Date.now() - 29 * 24 * 60 * 60 * 1000)),
+    to: toDateInput(new Date()),
+  }));
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // Debug log on mount
-  useEffect(() => {
-    console.log("[AdminAnalyticsPage] Mounted, isAuthenticated:", isAuthenticated, "hasToken:", !!tokens?.accessToken);
-  }, []);
 
   // Fetch analytics when authenticated
   useEffect(() => {
     if (!isAuthenticated || !tokens?.accessToken) {
-      console.log("[AdminAnalyticsPage] Skipping fetch - not authenticated");
       return;
     }
     fetchAnalytics();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAuthenticated, tokens?.accessToken]);
+  }, [isAuthenticated, tokens?.accessToken, dateRange.from, dateRange.to]);
 
   const fetchAnalytics = async () => {
     try {
       setIsLoading(true);
       setError(null);
-      console.log("[AdminAnalyticsPage] Fetching analytics...");
-
-      const response = await fetch(toApiUrl("/admin/analytics"), {
+      if (!dateRange.from || !dateRange.to || dateRange.from > dateRange.to) {
+        throw new Error("Choose a valid date range.");
+      }
+      const query = new URLSearchParams({ from: dateRange.from, to: dateRange.to });
+      const response = await fetch(toApiUrl(`/admin/analytics?${query.toString()}`), {
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${tokens?.accessToken}`,
         },
       });
 
-      console.log("[AdminAnalyticsPage] Response status:", response.status);
-
       if (!response.ok) {
-        const errorText = await response.text();
-        console.error("[AdminAnalyticsPage] Error response:", errorText);
         throw new Error(`Failed to fetch analytics: ${response.status}`);
       }
 
       const data = await response.json();
-      console.log("[AdminAnalyticsPage] Data received:", data);
-      
-      // Calculate totals from backend response
-      const totalRevenue = (data.salesData || []).reduce((sum: number, item: any) => sum + (item.totalSales || 0), 0);
-      const totalOrders = (data.ordersByStatus || []).reduce((sum: number, item: any) => sum + (item.count || 0), 0);
-      const totalUsers = data.userStats?.totalUsers || 0;
-      
+
       setAnalytics({
-        totalRevenue,
-        totalOrders,
-        totalUsers,
-        totalProducts: (data.topProducts || []).length,
-        monthlyRevenue: (data.monthlySales || []).map((item: any) => ({
-          month: item._id || "",
-          revenue: item.totalSales || 0,
+        totalRevenue: Number(data.totalRevenue ?? 0),
+        totalOrders: Number(data.totalOrders ?? 0),
+        totalUsers: Number(data.totalUsers ?? 0),
+        totalProducts: Number(data.totalProducts ?? 0),
+        avgOrderValue: Number(data.avgOrderValue ?? 0),
+        ordersByStatus: (data.ordersByStatus || []).map((item: any) => ({
+          status: String(item._id || "Unknown"),
+          count: Number(item.count || 0),
+          value: Number(item.totalValue || 0),
+        })),
+        monthlyRevenue: (data.monthlyRevenue || []).map((item: any) => ({
+          month: item.month || "",
+          revenue: Number(item.revenue || 0),
         })),
         topProducts: (data.topProducts || []).map((item: any) => ({
-          name: item._id || "Unknown",
-          sales: item.totalQuantity || 0,
-          revenue: item.totalRevenue || 0,
+          name: item.name || "Unknown",
+          sales: Number(item.sales || 0),
+          revenue: Number(item.revenue || 0),
         })),
         recentOrders: (data.recentOrders || []).map((order: any) => ({
-          id: order._id || "",
-          customer: order.userId?.name || order.userId?.phone || "Unknown",
-          amount: order.totalAmount || 0,
+          id: order.id || order._id || "",
+          customer: order.customerName || "Unknown",
+          amount: Number(order.totalAmount || 0),
           status: order.orderStatus || "Unknown",
         })),
       });
     } catch (err) {
-      console.error("Error fetching analytics:", err);
-      setError("Failed to load analytics data. Please try again.");
-      toast.error("Failed to load analytics data");
+      const message = err instanceof Error ? err.message : "Failed to load analytics data. Please try again.";
+      setError(message);
+      toast.error(message);
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const exportReport = () => {
+    const rows: unknown[][] = [
+      ["Analytics report", `${dateRange.from} to ${dateRange.to}`],
+      ["Metric", "Value"],
+      ["Paid order revenue (INR)", analytics.totalRevenue],
+      ["Orders in selected period", analytics.totalOrders],
+      ["Users (all roles)", analytics.totalUsers],
+      ["Sellable products", analytics.totalProducts],
+      ["Average paid order value (INR)", analytics.avgOrderValue],
+      [],
+      ["Orders by status", "Order count", "Order value (INR)"],
+      ...analytics.ordersByStatus.map((item) => [item.status, item.count, item.value]),
+      [],
+      ["Monthly revenue (INR)", "Revenue"],
+      ...analytics.monthlyRevenue.map((item) => [item.month, item.revenue]),
+      [],
+      ["Top products (top 10)", "Paid units", "Paid revenue (INR)"],
+      ...analytics.topProducts.map((item) => [item.name, item.sales, item.revenue]),
+    ];
+    const csv = rows.map((row) => row.map(csvCell).join(",")).join("\r\n");
+    const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `analytics-${dateRange.from}-to-${dateRange.to}.csv`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
   };
 
   if (isLoading) {
@@ -170,10 +204,15 @@ const AdminAnalyticsPage: React.FC = () => {
                 </p>
               </div>
             </div>
-            <button className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 flex items-center gap-2">
+            <button onClick={exportReport} className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 flex items-center gap-2">
               <Download className="h-4 w-4" />
               Export Report
             </button>
+          </div>
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="text-sm text-gray-600">From <input type="date" value={dateRange.from} max={dateRange.to} onChange={(event) => setDateRange((current) => ({ ...current, from: event.target.value }))} className="ml-2 rounded border border-gray-300 px-2 py-1" /></label>
+            <label className="text-sm text-gray-600">To <input type="date" value={dateRange.to} min={dateRange.from} max={toDateInput(new Date())} onChange={(event) => setDateRange((current) => ({ ...current, to: event.target.value }))} className="ml-2 rounded border border-gray-300 px-2 py-1" /></label>
+            <span className="text-sm text-gray-500">Metrics reflect the selected period where applicable.</span>
           </div>
         </div>
 
@@ -186,14 +225,13 @@ const AdminAnalyticsPage: React.FC = () => {
               </div>
               <div className="ml-4">
                 <p className="text-sm font-medium text-gray-500">
-                  Total Revenue
+                  Paid Order Revenue (INR)
                 </p>
                 <p className="text-2xl font-bold text-gray-900">
                   ₹{analytics.totalRevenue.toLocaleString()}
                 </p>
                 <p className="text-sm text-gray-500 flex items-center">
-                  <TrendingUp className="h-4 w-4 mr-1" />
-                  0% from last month
+                  Paid orders in selected period
                 </p>
               </div>
             </div>
@@ -212,8 +250,7 @@ const AdminAnalyticsPage: React.FC = () => {
                   {analytics.totalOrders}
                 </p>
                 <p className="text-sm text-gray-500 flex items-center">
-                  <TrendingUp className="h-4 w-4 mr-1" />
-                  0% from last month
+                  All order statuses in selected period
                 </p>
               </div>
             </div>
@@ -230,8 +267,7 @@ const AdminAnalyticsPage: React.FC = () => {
                   {analytics.totalUsers}
                 </p>
                 <p className="text-sm text-gray-500 flex items-center">
-                  <TrendingUp className="h-4 w-4 mr-1" />
-                  0% from last month
+                  All account roles
                 </p>
               </div>
             </div>
@@ -250,7 +286,7 @@ const AdminAnalyticsPage: React.FC = () => {
                   {analytics.totalProducts}
                 </p>
                 <p className="text-sm text-gray-500 flex items-center">
-                  <TrendingUp className="h-4 w-4 mr-1" />0 new this month
+                  Sellable catalog products
                 </p>
               </div>
             </div>
@@ -262,7 +298,7 @@ const AdminAnalyticsPage: React.FC = () => {
           {/* Revenue Chart */}
           <div className="bg-white rounded-lg shadow-sm p-4 sm:p-6 border border-gray-200">
             <h3 className="text-base sm:text-lg font-semibold text-gray-900 mb-4">
-              Monthly Revenue
+              Paid Monthly Revenue (INR)
             </h3>
             <div className="space-y-3 sm:space-y-4">
               {analytics.monthlyRevenue.length > 0 ? (
@@ -393,48 +429,12 @@ const AdminAnalyticsPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Summary Cards */}
-        <div className="mt-6 sm:mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
-          <div className="bg-white rounded-lg shadow-sm p-6 border border-gray-200">
-            <div className="flex items-center">
-              <div className="p-2 bg-green-100 rounded-lg">
-                <BarChart3 className="h-6 w-6 text-green-600" />
-              </div>
-              <div className="ml-4">
-                <p className="text-sm font-medium text-gray-500">
-                  Average Order Value
-                </p>
-                <p className="text-2xl font-bold text-gray-900">₹0</p>
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-white rounded-lg shadow-sm p-6 border border-gray-200">
-            <div className="flex items-center">
-              <div className="p-2 bg-blue-100 rounded-lg">
-                <Calendar className="h-6 w-6 text-blue-600" />
-              </div>
-              <div className="ml-4">
-                <p className="text-sm font-medium text-gray-500">
-                  Orders This Month
-                </p>
-                <p className="text-2xl font-bold text-gray-900">0</p>
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-white rounded-lg shadow-sm p-6 border border-gray-200">
-            <div className="flex items-center">
-              <div className="p-2 bg-purple-100 rounded-lg">
-                <TrendingUp className="h-6 w-6 text-purple-600" />
-              </div>
-              <div className="ml-4">
-                <p className="text-sm font-medium text-gray-500">Growth Rate</p>
-                <p className="text-2xl font-bold text-gray-900">0%</p>
-              </div>
-            </div>
-          </div>
+        <div className="mt-6 bg-white rounded-lg shadow-sm p-6 border border-gray-200 max-w-sm">
+          <p className="text-sm font-medium text-gray-500">Average Paid Order Value</p>
+          <p className="text-2xl font-bold text-gray-900">₹{analytics.avgOrderValue.toLocaleString(undefined, { maximumFractionDigits: 2 })}</p>
+          <p className="text-xs text-gray-500">Paid revenue divided by paid orders in the selected period.</p>
         </div>
+        <p className="mt-4 text-xs text-gray-500">Users and sellable products are current totals. Orders and paid revenue use the selected date range. Recent orders and product rows are each limited to 10.</p>
       </div>
     </div>
   );

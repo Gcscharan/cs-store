@@ -113,7 +113,9 @@ export async function validatePincode(pincode: string): Promise<PincodeValidatio
 
     return validationResult;
   } catch (error: any) {
-    logger.error("[PincodeValidator] API error:", error?.message);
+    logger.error("[PincodeValidator] API request failed", {
+      errorCode: error?.code || "UNKNOWN",
+    });
 
     // Return error but don't cache failures (might be temporary)
     return {

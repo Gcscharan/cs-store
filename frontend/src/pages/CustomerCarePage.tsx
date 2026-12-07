@@ -3,18 +3,17 @@ import { motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
 import { useSelector } from "react-redux";
 import { RootState } from "../store";
-import { useCreateSupportRequestMutation } from "../store/api";
+import {
+  useCreateSupportRequestMutation,
+  useGetMySupportRequestsQuery,
+  useGetOrdersQuery,
+  useReplyToSupportRequestMutation,
+} from "../store/api";
 import { useToast } from "../components/AccessibleToast";
 import {
-  Phone,
-  Mail,
-  MessageCircle,
-  Clock,
-  MapPin,
   HelpCircle,
   ArrowRight,
   CheckCircle,
-  Star,
   Truck,
   RefreshCw,
   CreditCard,
@@ -29,10 +28,19 @@ const CustomerCarePage: React.FC = () => {
   const [createSupportRequest, { isLoading: isSubmitting }] =
     useCreateSupportRequestMutation();
   const [activeTab, setActiveTab] = useState("contact");
+  const [requestPage, setRequestPage] = useState(1);
+  const [expandedRequestId, setExpandedRequestId] = useState<string | null>(null);
+  const [replyText, setReplyText] = useState("");
+  const [replyToSupportRequest, { isLoading: isReplying }] = useReplyToSupportRequestMutation();
+  const { currentData: myRequests, isFetching: requestsFetching, error: requestsError, refetch: refetchRequests } = useGetMySupportRequestsQuery(
+    { page: requestPage, limit: 20 },
+    { skip: activeTab !== "requests" || !auth.isAuthenticated }
+  );
+  const { currentData: ordersData } = useGetOrdersQuery(undefined, { skip: !auth.isAuthenticated });
+  const orders: any[] = Array.isArray(ordersData?.orders) ? ordersData.orders : [];
   const [formData, setFormData] = useState({
-    name: "",
-    email: "",
     phone: "",
+    orderId: "",
     subject: "",
     message: "",
     category: "general",
@@ -55,7 +63,7 @@ const CustomerCarePage: React.FC = () => {
     if (!auth.isAuthenticated) {
       showError(
         "Please log in to submit",
-        "Log in to raise a request, or reach us by phone/email above."
+        "Log in to raise and track a support request."
       );
       navigate("/login");
       return;
@@ -72,36 +80,25 @@ const CustomerCarePage: React.FC = () => {
       return;
     }
 
-    // Fold the contact name/email into the message so admins see them in the inbox.
-    const contextLines = [
-      formData.name.trim() ? `Name: ${formData.name.trim()}` : "",
-      formData.email.trim() ? `Email: ${formData.email.trim()}` : "",
-    ].filter(Boolean);
-    const fullMessage = contextLines.length
-      ? `${message}\n\n---\n${contextLines.join("\n")}`
-      : message;
-
     try {
       await createSupportRequest({
         category: formData.category,
         subject: formData.subject.trim() || undefined,
-        message: fullMessage,
+        message,
         contactPhone: phone || undefined,
+        orderId: formData.orderId || undefined,
       }).unwrap();
-      success(
-        "Message sent",
-        "Thanks for contacting us. We'll get back to you within 24 hours."
-      );
+      success("Request submitted", "Your support request has been recorded.");
+      setRequestPage(1);
+      setActiveTab("requests");
       setFormData({
-        name: "",
-        email: "",
         phone: "",
+        orderId: "",
         subject: "",
         message: "",
         category: "general",
       });
     } catch (err: any) {
-      console.error("Customer care submit failed:", err);
       if (err?.status === 401) {
         navigate("/login");
       } else {
@@ -113,58 +110,42 @@ const CustomerCarePage: React.FC = () => {
     }
   };
 
-  const contactMethods = [
-    {
-      icon: Phone,
-      title: "Phone Support",
-      description: "Speak directly with our support team",
-      contact: "+1 (555) 123-4567",
-      availability: "24/7 Available",
-      color: "bg-blue-500",
-    },
-    {
-      icon: Mail,
-      title: "Email Support",
-      description: "Send us your queries via email",
-      contact: "support@csstore.com",
-      availability: "Response within 2 hours",
-      color: "bg-green-500",
-    },
-    {
-      icon: MessageCircle,
-      title: "Live Chat",
-      description: "Chat with us in real-time",
-      contact: "Start Chat",
-      availability: "9 AM - 9 PM (Mon-Sat)",
-      color: "bg-purple-500",
-    },
-  ];
+  const handleReply = async (requestId: string) => {
+    const message = replyText.trim();
+    if (message.length < 3) return;
+    try {
+      await replyToSupportRequest({ id: requestId, message }).unwrap();
+      setReplyText("");
+    } catch (err: any) {
+      showError("Could not send reply", err?.data?.error || "Please try again.");
+    }
+  };
 
   const faqItems = [
     {
       question: "How can I track my order?",
       answer:
-        "You can track your order by logging into your account and going to 'My Orders' section. You'll receive tracking updates via SMS and email.",
+        "Open My Orders to view the latest status and any tracking details available for your order.",
     },
     {
       question: "What is your return policy?",
       answer:
-        "We offer a 30-day return policy for most items. Items must be in original condition with tags attached. Some items like food products have different return policies.",
+        "Customer return requests are not currently available in the app. Contact support about a specific order so the team can review it.",
     },
     {
       question: "How long does delivery take?",
       answer:
-        "Standard delivery takes 2-5 business days. Express delivery is available for 1-2 business days. Delivery times may vary based on location and product availability.",
+        "Check the current delivery estimate and tracking details in your order. Availability depends on the saved delivery address.",
     },
     {
       question: "Do you offer international shipping?",
       answer:
-        "Currently, we only ship within India. We're working on expanding our international shipping options in the near future.",
+        "Enter your delivery address during checkout to see whether the order is serviceable.",
     },
     {
       question: "How can I cancel my order?",
       answer:
-        "You can cancel your order within 1 hour of placing it through your account or by contacting our customer support team.",
+        "Open the order details page. The app shows cancellation options when they are available for that order.",
     },
     {
       question: "What payment methods do you accept?",
@@ -234,20 +215,20 @@ const CustomerCarePage: React.FC = () => {
               Customer Care
             </h1>
             <p className="text-xl md:text-2xl text-orange-100 mb-8">
-              We're here to help you 24/7
+              Contact support or submit a tracked request.
             </p>
             <div className="flex flex-wrap justify-center gap-4 text-sm">
               <div className="flex items-center gap-2">
                 <CheckCircle className="h-5 w-5" />
-                <span>24/7 Support</span>
+                <span>Tracked support requests</span>
               </div>
               <div className="flex items-center gap-2">
                 <CheckCircle className="h-5 w-5" />
-                <span>Quick Response</span>
+                <span>Request history</span>
               </div>
               <div className="flex items-center gap-2">
                 <CheckCircle className="h-5 w-5" />
-                <span>Expert Help</span>
+                <span>Reply in your request</span>
               </div>
             </div>
           </motion.div>
@@ -255,41 +236,7 @@ const CustomerCarePage: React.FC = () => {
       </div>
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
-        {/* Contact Methods */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.6, delay: 0.2 }}
-          className="mb-16"
-        >
-          <h2 className="text-3xl font-bold text-gray-900 text-center mb-12">
-            Get in Touch
-          </h2>
-          <div className="grid md:grid-cols-3 gap-8">
-            {contactMethods.map((method, index) => (
-              <motion.div
-                key={index}
-                whileHover={{ scale: 1.05, y: -5 }}
-                transition={{ duration: 0.3 }}
-                className="bg-white rounded-xl shadow-lg p-8 text-center hover:shadow-xl transition-shadow duration-300"
-              >
-                <div
-                  className={`w-16 h-16 ${method.color} rounded-full flex items-center justify-center mx-auto mb-6`}
-                >
-                  <method.icon className="h-8 w-8 text-white" />
-                </div>
-                <h3 className="text-xl font-semibold text-gray-900 mb-3">
-                  {method.title}
-                </h3>
-                <p className="text-gray-600 mb-4">{method.description}</p>
-                <p className="text-lg font-medium text-gray-900 mb-2">
-                  {method.contact}
-                </p>
-                <p className="text-sm text-gray-500">{method.availability}</p>
-              </motion.div>
-            ))}
-          </div>
-        </motion.div>
+        <p className="mb-8 text-center text-gray-600">Use the form below to create a request, then view its status and continue the conversation under My Requests.</p>
 
         {/* Tabs */}
         <motion.div
@@ -329,6 +276,16 @@ const CustomerCarePage: React.FC = () => {
             >
               Support Categories
             </button>
+            <button
+              onClick={() => setActiveTab("requests")}
+              className={`px-6 py-3 rounded-lg font-medium transition-colors duration-300 ${
+                activeTab === "requests"
+                  ? "bg-orange-500 text-white"
+                  : "bg-gray-200 text-gray-700 hover:bg-gray-300"
+              }`}
+            >
+              My Requests
+            </button>
           </div>
 
           {/* Contact Form */}
@@ -343,36 +300,6 @@ const CustomerCarePage: React.FC = () => {
                 Send us a Message
               </h3>
               <form onSubmit={handleSubmit} className="space-y-6">
-                <div className="grid md:grid-cols-2 gap-6">
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Full Name *
-                    </label>
-                    <input
-                      type="text"
-                      name="name"
-                      value={formData.name}
-                      onChange={handleInputChange}
-                      required
-                      className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-transparent"
-                      placeholder="Enter your full name"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Email Address *
-                    </label>
-                    <input
-                      type="email"
-                      name="email"
-                      value={formData.email}
-                      onChange={handleInputChange}
-                      required
-                      className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-transparent"
-                      placeholder="Enter your email"
-                    />
-                  </div>
-                </div>
                 <div className="grid md:grid-cols-2 gap-6">
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-2">
@@ -420,6 +347,28 @@ const CustomerCarePage: React.FC = () => {
                   />
                 </div>
                 <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2" htmlFor="support-order-id">
+                    Related order (optional)
+                  </label>
+                  <select
+                    id="support-order-id"
+                    name="orderId"
+                    value={formData.orderId}
+                    onChange={handleInputChange}
+                    className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-transparent"
+                  >
+                    <option value="">No order linked</option>
+                    {orders.map((order) => (
+                      <option key={order._id} value={order._id}>
+                        {order.orderNumber || order._id} · {String(order.orderStatus || order.status || "").replace(/_/g, " ")}
+                      </option>
+                    ))}
+                  </select>
+                  {ordersData && orders.length === 0 ? (
+                    <p className="mt-1 text-xs text-gray-500">No orders are available to link.</p>
+                  ) : null}
+                </div>
+                <div>
                   <label className="block text-sm font-medium text-gray-700 mb-2">
                     Message *
                   </label>
@@ -444,6 +393,77 @@ const CustomerCarePage: React.FC = () => {
               </form>
             </motion.div>
           )}
+
+          {activeTab === "requests" ? (
+            <motion.section initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-2xl font-bold text-gray-900">My Support Requests</h3>
+                <button type="button" onClick={() => void refetchRequests()} disabled={requestsFetching || !auth.isAuthenticated} className="rounded border border-gray-300 bg-white px-3 py-2 text-sm disabled:opacity-50">
+                  Refresh
+                </button>
+              </div>
+              {!auth.isAuthenticated ? (
+                <div className="rounded-lg border border-gray-200 bg-white p-5 text-gray-700">
+                  <p>Sign in to view and reply to your support requests.</p>
+                  <button type="button" onClick={() => navigate("/login")} className="mt-3 font-semibold text-orange-700 hover:underline">Log in</button>
+                </div>
+              ) : null}
+              {requestsError ? (
+                <div className="flex items-center justify-between rounded border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+                  <span>Could not load your requests.</span>
+                  <button type="button" onClick={() => void refetchRequests()} className="font-semibold underline">Retry</button>
+                </div>
+              ) : null}
+              {auth.isAuthenticated && requestsFetching ? <div className="rounded bg-white p-4 text-sm text-gray-600">Loading requests…</div> : null}
+              {auth.isAuthenticated && !requestsFetching && !requestsError && (myRequests?.requests || []).length === 0 ? (
+                <div className="rounded-lg border border-gray-200 bg-white p-6 text-gray-600">No support requests yet.</div>
+              ) : null}
+              {(myRequests?.requests || []).map((request: any) => (
+                <article key={request._id} className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <h4 className="font-semibold text-gray-900">{request.subject || request.category}</h4>
+                      <p className="mt-1 text-xs text-gray-500">{request.category} · {request.status} · {new Date(request.createdAt).toLocaleString("en-IN")}</p>
+                      {request.orderId ? <p className="mt-1 text-xs text-gray-500">Order: {request.orderId.orderNumber || request.orderId._id || request.orderId}</p> : null}
+                    </div>
+                    <button type="button" onClick={() => { setExpandedRequestId(expandedRequestId === request._id ? null : request._id); setReplyText(""); }} className="text-sm font-semibold text-orange-700 hover:underline">
+                      {expandedRequestId === request._id ? "Hide conversation" : "View conversation"}
+                    </button>
+                  </div>
+                  {expandedRequestId === request._id ? (
+                    <div className="mt-4 space-y-3 border-t border-gray-100 pt-4">
+                      {(request.messages || []).map((entry: any, index: number) => (
+                        <div key={entry._id || `${request._id}-${index}`} className="rounded bg-gray-50 p-3">
+                          <div className="mb-1 flex justify-between gap-3 text-xs text-gray-500">
+                            <span className="font-semibold uppercase">{entry.authorRole || "requester"}</span>
+                            <time>{entry.createdAt ? new Date(entry.createdAt).toLocaleString("en-IN") : ""}</time>
+                          </div>
+                          <p className="whitespace-pre-wrap text-sm text-gray-800">{entry.body}</p>
+                        </div>
+                      ))}
+                      {request.status !== "RESOLVED" ? (
+                        <div className="flex flex-col gap-2 sm:flex-row">
+                          <textarea value={replyText} onChange={(event) => setReplyText(event.target.value)} maxLength={4000} rows={3} aria-label="Reply to support request" placeholder="Write a reply" className="min-w-0 flex-1 rounded border border-gray-300 p-3 text-sm" />
+                          <button type="button" onClick={() => void handleReply(request._id)} disabled={isReplying || replyText.trim().length < 3} className="self-end rounded bg-orange-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                            {isReplying ? "Sending…" : "Send reply"}
+                          </button>
+                        </div>
+                      ) : <p className="text-sm text-gray-500">This request is resolved and cannot receive replies.</p>}
+                    </div>
+                  ) : null}
+                </article>
+              ))}
+              {auth.isAuthenticated && myRequests?.pagination?.pages > 1 ? (
+                <div className="flex items-center justify-between text-sm text-gray-600">
+                  <span>Page {requestPage} of {myRequests.pagination.pages} · {myRequests.pagination.total} requests</span>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => setRequestPage((current) => Math.max(1, current - 1))} disabled={requestsFetching || requestPage <= 1} className="rounded border px-3 py-1.5 disabled:opacity-50">Previous</button>
+                    <button type="button" onClick={() => setRequestPage((current) => Math.min(myRequests.pagination.pages, current + 1))} disabled={requestsFetching || requestPage >= myRequests.pagination.pages} className="rounded border px-3 py-1.5 disabled:opacity-50">Next</button>
+                  </div>
+                </div>
+              ) : null}
+            </motion.section>
+          ) : null}
 
           {/* FAQ */}
           {activeTab === "faq" && (
@@ -512,122 +532,6 @@ const CustomerCarePage: React.FC = () => {
           )}
         </motion.div>
 
-        {/* Business Hours & Location */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.6, delay: 0.6 }}
-          className="grid md:grid-cols-2 gap-8 mb-12"
-        >
-          <div className="bg-white rounded-xl shadow-lg p-8">
-            <h3 className="text-2xl font-bold text-gray-900 mb-6 flex items-center gap-3">
-              <Clock className="h-8 w-8 text-orange-500" />
-              Business Hours
-            </h3>
-            <div className="space-y-3">
-              <div className="flex justify-between">
-                <span className="text-gray-600">Monday - Friday</span>
-                <span className="font-medium">9:00 AM - 9:00 PM</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-gray-600">Saturday</span>
-                <span className="font-medium">10:00 AM - 8:00 PM</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-gray-600">Sunday</span>
-                <span className="font-medium">10:00 AM - 6:00 PM</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-gray-600">Emergency Support</span>
-                <span className="font-medium text-green-600">
-                  24/7 Available
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-white rounded-xl shadow-lg p-8">
-            <h3 className="text-2xl font-bold text-gray-900 mb-6 flex items-center gap-3">
-              <MapPin className="h-8 w-8 text-orange-500" />
-              Our Location
-            </h3>
-            <div className="space-y-4">
-              <div>
-                <h4 className="font-semibold text-gray-900 mb-2">
-                  Head Office
-                </h4>
-                <p className="text-gray-600">
-                  123 Business District
-                  <br />
-                  Mumbai, Maharashtra 400001
-                  <br />
-                  India
-                </p>
-              </div>
-              <div>
-                <h4 className="font-semibold text-gray-900 mb-2">
-                  Customer Service Center
-                </h4>
-                <p className="text-gray-600">
-                  Vyapara Setu Customer Care
-                  <br />
-                  Ground Floor, Tech Park
-                  <br />
-                  Bangalore, Karnataka 560001
-                </p>
-              </div>
-            </div>
-          </div>
-        </motion.div>
-
-        {/* Testimonials */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.6, delay: 0.8 }}
-          className="bg-gradient-to-r from-orange-500 to-red-600 rounded-xl p-8 text-white"
-        >
-          <h3 className="text-2xl font-bold text-center mb-8">
-            What Our Customers Say
-          </h3>
-          <div className="grid md:grid-cols-3 gap-6">
-            {[
-              {
-                name: "Priya Sharma",
-                rating: 5,
-                comment:
-                  "Excellent customer service! They resolved my order issue within minutes.",
-              },
-              {
-                name: "Rajesh Kumar",
-                rating: 5,
-                comment:
-                  "Very helpful and friendly support team. Highly recommended!",
-              },
-              {
-                name: "Anita Patel",
-                rating: 5,
-                comment:
-                  "Quick response and professional assistance. Great experience!",
-              },
-            ].map((testimonial, index) => (
-              <div key={index} className="bg-white/10 rounded-lg p-6">
-                <div className="flex items-center mb-3">
-                  {[...Array(testimonial.rating)].map((_, i) => (
-                    <Star
-                      key={i}
-                      className="h-5 w-5 text-yellow-400 fill-current"
-                    />
-                  ))}
-                </div>
-                <p className="text-orange-100 mb-4 italic">
-                  "{testimonial.comment}"
-                </p>
-                <p className="font-semibold">- {testimonial.name}</p>
-              </div>
-            ))}
-          </div>
-        </motion.div>
       </div>
     </div>
   );

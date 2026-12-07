@@ -278,14 +278,16 @@ export function validateUpdateReviewRequest(
  * @param url - The URL string to validate
  * @returns boolean indicating if the URL is valid
  */
-function isValidUrl(url: string): boolean {
+export function isValidReviewImageUrl(url: string): boolean {
   try {
-    new URL(url);
-    return true;
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
   } catch {
     return false;
   }
 }
+
+const isValidUrl = isValidReviewImageUrl;
 
 /**
  * Sanitizes a comment by trimming whitespace

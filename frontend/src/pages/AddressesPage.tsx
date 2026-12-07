@@ -1,11 +1,9 @@
 import React, { useState, useEffect } from "react";
-import { useSelector, useDispatch } from "react-redux";
+import { useSelector } from "react-redux";
 import { useNavigate } from "react-router-dom";
 import { RootState } from "../store";
-import { setUser } from "../store/slices/authSlice";
 import { useToast } from "../components/AccessibleToast";
-import { Plus, MapPin, Phone, User, ArrowLeft } from "lucide-react";
-import { isPincodeDeliverable } from "@vyaparsetu-platform/shared-utils";
+import { Plus, MapPin, Phone, ArrowLeft, Loader2, Pencil, Trash2, Check, Navigation } from "lucide-react";
 import { toApiUrl } from "../config/runtime";
 import {
   useGetAddressesQuery,
@@ -14,6 +12,9 @@ import {
   useDeleteAddressMutation,
   useSetDefaultAddressMutation,
 } from "../store/api";
+import { getValidAddressCoordinates } from "../utils/addressCoordinates";
+import { getAddressId } from "../utils/addressSelection";
+import { getCurrentLocation } from "../utils/geolocation";
 
 interface Address {
   id: string;
@@ -27,10 +28,11 @@ interface Address {
   phone: string;
   label: string;
   isDefault: boolean;
+  lat?: number;
+  lng?: number;
 }
 
 const AddressesPage: React.FC = () => {
-  const dispatch = useDispatch();
   const navigate = useNavigate();
   const { error: showError, success: showSuccess } = useToast();
   const auth = useSelector((state: RootState) => state.auth);
@@ -53,10 +55,10 @@ const AddressesPage: React.FC = () => {
     skip: !auth.isAuthenticated,
   });
 
-  const [addAddressMutation] = useAddAddressMutation();
-  const [updateAddressMutation] = useUpdateAddressMutation();
-  const [deleteAddressMutation] = useDeleteAddressMutation();
-  const [setDefaultAddressMutation] = useSetDefaultAddressMutation();
+  const [addAddressMutation, { isLoading: isAddingAddress }] = useAddAddressMutation();
+  const [updateAddressMutation, { isLoading: isUpdatingAddress }] = useUpdateAddressMutation();
+  const [deleteAddressMutation, { isLoading: isDeletingAddress }] = useDeleteAddressMutation();
+  const [setDefaultAddressMutation, { isLoading: isSettingDefaultAddress }] = useSetDefaultAddressMutation();
 
   // Addresses are now loaded from backend API only
 
@@ -72,7 +74,7 @@ const AddressesPage: React.FC = () => {
       if (addressArray.length > 0) {
         // Convert API addresses to local format
         const convertedAddresses = addressArray.map((addr: any) => ({
-          id: addr._id || addr.id,
+          id: getAddressId(addr) || "",
           name: addr.name || "User",
           address: addr.addressLine,
           city: addr.city,
@@ -81,6 +83,7 @@ const AddressesPage: React.FC = () => {
           phone: addr.phone || "",
           label: addr.label,
           isDefault: addr.isDefault,
+          ...getValidAddressCoordinates(addr.lat, addr.lng),
         }));
         setAddresses(convertedAddresses);
       } else {
@@ -106,6 +109,8 @@ const AddressesPage: React.FC = () => {
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingAddress, setEditingAddress] = useState<Address | null>(null);
   const [autoFillData, setAutoFillData] = useState<Partial<Address> | null>(null);
+  const [isDetectingLocation, setIsDetectingLocation] = useState(false);
+  const [locationError, setLocationError] = useState("");
 
   // Check for autofill data from location detection
   useEffect(() => {
@@ -118,6 +123,7 @@ const AddressesPage: React.FC = () => {
           city: locationData.city || "",
           state: locationData.state || "",
           pincode: locationData.pincode || "",
+          ...getValidAddressCoordinates(locationData.lat, locationData.lng),
         });
         setShowAddForm(true); // Auto-open form with pre-filled data
         localStorage.removeItem("autofillAddress"); // Clear after use
@@ -135,24 +141,11 @@ const AddressesPage: React.FC = () => {
       await setDefaultAddressMutation(addressId).unwrap();
       await refetchAddresses(); // Refresh addresses from MongoDB
 
-      // Update Redux store
-      if (auth.user) {
-        const updatedUser = {
-          ...auth.user,
-          addresses: addresses.map((addr) => ({
-            ...addr,
-            isDefault: addr.id === addressId,
-          })),
-        };
-        dispatch(setUser(updatedUser));
-      }
-
       // Dispatch custom event to notify other components
       window.dispatchEvent(new CustomEvent("addressesUpdated"));
       
       showSuccess("Default address updated successfully!");
     } catch (error) {
-      console.error("Error setting default address:", error);
       showError("Failed to set default address");
     }
   };
@@ -180,7 +173,6 @@ const AddressesPage: React.FC = () => {
         showSuccess("Address removed successfully!");
       }
     } catch (error) {
-      console.error("Error deleting address:", error);
       showError("Failed to delete address");
     }
   };
@@ -198,93 +190,66 @@ const AddressesPage: React.FC = () => {
   };
 
   const handleUseCurrentLocation = async () => {
-    // Inline the Use Current Location logic
+    setIsDetectingLocation(true);
+    setLocationError("");
     try {
-      if (!navigator.geolocation) {
-        showError("Geolocation is not supported by your browser");
-        return;
+      const position = await getCurrentLocation();
+      const { latitude, longitude } = position.coords;
+      const response = await fetch(
+        toApiUrl(`/location/reverse-geocode?lat=${latitude}&lng=${longitude}`)
+      );
+      const data = await response.json();
+
+      if (!response.ok || !data.success || !data.data) {
+        throw new Error("Could not determine your address from your location.");
       }
 
-      navigator.geolocation.getCurrentPosition(
-        async (position) => {
-          const { latitude, longitude } = position.coords;
-          try {
-            const response = await fetch(
-              `/api/location/reverse-geocode?lat=${latitude}&lng=${longitude}`
-            );
-            const data = await response.json();
-
-            if (data.success && data.data) {
-              const detectedState = data.data.state || "";
-              const detectedPincode = data.data.pincode || "";
-
-              console.log("Detected State:", detectedState);
-              console.log("Detected Pincode:", detectedPincode);
-
-              // Validate if state is Andhra Pradesh or Telangana
-              const validStates = ["andhra pradesh", "telangana"];
-              const isValidState = validStates.some((state) =>
-                detectedState.toLowerCase().includes(state)
-              );
-
-              // Also validate pincode if available
-              const isValidPincode = detectedPincode
-                ? isPincodeDeliverable(detectedPincode)
-                : false;
-
-              console.log("Is Valid State:", isValidState);
-              console.log("Is Valid Pincode:", isValidPincode);
-
-              if (!isValidState && !isValidPincode) {
-                const errorMsg = `Delivery not available for ${
-                  detectedState || "your location"
-                }. We only deliver to Andhra Pradesh and Telangana.`;
-                console.log("Showing error:", errorMsg);
-                showError(errorMsg);
-                alert(errorMsg); // Fallback alert
-                return;
-              }
-
-              handleLocationDetected({
-                name: "",
-                address: data.data.address || "",
-                city: data.data.city || "",
-                state: detectedState,
-                pincode: detectedPincode,
-                phone: "",
-                label: "Home",
-              });
-              showSuccess("Location detected successfully!");
-            } else {
-              showError("Could not determine your location");
-            }
-          } catch (error) {
-            console.error("Reverse geocoding failed:", error);
-            showError("Could not determine your location");
-          }
-        },
-        (error) => {
-          let errorMessage = "Could not access your location";
-          if (error.code === error.PERMISSION_DENIED) {
-            errorMessage = "Please allow location access and try again";
-          }
-          showError(errorMessage);
-        },
-        {
-          enableHighAccuracy: true,
-          timeout: 10000,
-          maximumAge: 0,
-        }
+      const detectedState = data.data.state || "";
+      const detectedPincode = data.data.pincode || "";
+      const pincodeCheck = detectedPincode
+        ? await fetch(toApiUrl(`/pincode/check/${detectedPincode}`), { credentials: "include" })
+        : null;
+      const pincodeResult = pincodeCheck?.ok ? await pincodeCheck.json() : null;
+      const isPincodeServiceable = Boolean(
+        pincodeResult?.deliverable && pincodeResult?.state && pincodeResult?.postal_district
       );
+
+      if (!isPincodeServiceable) {
+        throw new Error(`Delivery is not available for ${detectedState || "your location"}. Enter a serviceable address manually.`);
+      }
+
+      handleLocationDetected({
+        name: "",
+        address: data.data.address || "",
+        city: data.data.city || "",
+        state: detectedState,
+        pincode: detectedPincode,
+        lat: latitude,
+        lng: longitude,
+        phone: "",
+        label: "Home",
+      });
+      showSuccess("Location detected successfully!");
     } catch (error) {
-      showError("Could not access your location");
+      const code = (error as GeolocationPositionError)?.code;
+      const message = code === 1
+        ? "Allow location access for this site, then try again. You can also enter your address manually."
+        : code === 3
+          ? "Your browser did not return a location in time. Try again or enter your address manually."
+          : error instanceof Error
+            ? `${error.message} You can also enter your address manually.`
+            : "Could not access your location. Enter your address manually.";
+      setLocationError(message);
+      console.warn("[geolocation] address-page attempt failed", {
+        code: typeof code === "number" ? code : "unknown",
+      });
+    } finally {
+      setIsDetectingLocation(false);
     }
   };
 
   // Improved filtering logic as per requirements
   const allAddresses = addresses || [];
-  const defaultAddress = allAddresses.find(addr => addr.isDefault) || null;
-  const otherAddresses = allAddresses.filter(addr => !addr.isDefault);
   const hasNoAddresses = allAddresses.length === 0;
 
   return (
@@ -369,52 +334,68 @@ const AddressesPage: React.FC = () => {
           </div>
 
           {/* Right Main Content */}
-          <div className="flex-1">
-            <div className="bg-white rounded-lg shadow-sm p-6">
+          <div className="flex-1 min-w-0">
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
               {/* Header */}
-              <div className="flex justify-between items-center mb-6">
-                <h1 className="text-2xl font-bold text-gray-900">
-                  Saved Addresses
-                </h1>
-                <div className="flex items-center gap-3">
+              <div className="mb-7 flex flex-col gap-5 border-b border-slate-100 pb-6 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <div className="mb-1 flex items-center gap-2 text-sm font-medium text-blue-700">
+                    <MapPin className="h-4 w-4" /> Delivery preferences
+                  </div>
+                  <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+                    Saved addresses
+                  </h1>
+                  <p className="mt-1 text-sm text-slate-500">Manage where your Vyapara Setu orders arrive.</p>
+                </div>
+                <div className="flex flex-col gap-2 sm:flex-row">
                   <button
                     onClick={handleUseCurrentLocation}
-                    className="flex items-center gap-2 bg-white text-gray-700 px-4 py-2 rounded-lg border border-gray-300 hover:bg-gray-50 transition-colors"
+                    disabled={isDetectingLocation}
+                    className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-blue-200 hover:bg-blue-50 disabled:cursor-wait disabled:opacity-60"
                   >
-                    <MapPin className="w-4 h-4" />
-                    USE CURRENT LOCATION
+                    {isDetectingLocation ? <Loader2 className="w-4 h-4 animate-spin" /> : <MapPin className="w-4 h-4" />}
+                    {isDetectingLocation ? "Finding location…" : "Use current location"}
                   </button>
                   <button
                     onClick={handleAddAddress}
-                    className="flex items-center gap-2 bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 transition-colors"
+                    className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 focus:outline-none focus:ring-4 focus:ring-blue-100"
                   >
-                    <Plus className="w-4 h-4" />
-                    ADD NEW ADDRESS
+                    <Plus className="h-4 w-4" /> Add new address
                   </button>
                 </div>
               </div>
+              {locationError && (
+                <div role="alert" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                  {locationError}
+                </div>
+              )}
 
               {hasNoAddresses && !isLoadingAddresses && !addressesError && !showAddForm && (
-                <div className="mb-6 rounded-xl border border-blue-200 bg-blue-50 p-5">
-                  <div className="text-lg font-semibold text-gray-900">
-                    Add Your Delivery Address
+                <div className="relative mb-2 overflow-hidden rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50 via-white to-indigo-50 p-6 sm:p-8">
+                  <div className="absolute -right-8 -top-10 h-40 w-40 rounded-full bg-blue-100/60 blur-2xl" />
+                  <div className="relative max-w-2xl">
+                    <div className="mb-4 inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-white text-blue-600 shadow-sm ring-1 ring-blue-100">
+                      <Navigation className="h-5 w-5" />
+                    </div>
+                    <div className="text-xl font-bold tracking-tight text-slate-900">Your next delivery starts here</div>
+                    <div className="mt-2 text-sm leading-6 text-slate-600">
+                      Save a delivery address to see what’s available near you. Use your current location for a quicker start, or enter the details yourself.
+                    </div>
                   </div>
-                  <div className="mt-2 text-[15px] text-gray-800">
-                    For accurate delivery, we recommend using your current location.
-                  </div>
-                  <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+                  <div className="relative mt-6 flex flex-col gap-3 sm:flex-row">
                     <button
                       type="button"
                       onClick={handleUseCurrentLocation}
-                      className="w-full sm:w-auto flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-3 text-white text-[15px] font-semibold hover:bg-blue-700 transition-colors"
+                      disabled={isDetectingLocation}
+                      className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-wait disabled:opacity-60"
                     >
-                      <MapPin className="w-5 h-5" />
-                      Use My Current Location
+                      {isDetectingLocation ? <Loader2 className="w-5 h-5 animate-spin" /> : <MapPin className="w-5 h-5" />}
+                      {isDetectingLocation ? "Finding your location…" : "Use My Current Location"}
                     </button>
                     <button
                       type="button"
                       onClick={handleAddAddress}
-                      className="w-full sm:w-auto flex items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-5 py-3 text-gray-900 text-[15px] font-semibold hover:bg-gray-50 transition-colors"
+                      className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-5 py-3 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-blue-200 hover:bg-blue-50"
                     >
                       <Plus className="w-5 h-5" />
                       Enter Address Manually
@@ -435,127 +416,51 @@ const AddressesPage: React.FC = () => {
               {addressesError && (
                 <div className="bg-red-50 border border-red-200 rounded-lg p-4 mb-6">
                   <p className="text-red-800">Failed to load addresses. Please try again.</p>
+                  <button type="button" onClick={() => void refetchAddresses()} className="mt-2 text-sm font-medium text-red-800 underline">
+                    Retry
+                  </button>
                 </div>
               )}
 
-              {/* Default Address Section */}
-              {defaultAddress && (
-                <div className="mb-8">
-                  <h2 className="text-lg font-bold text-gray-900 mb-4 uppercase">
-                    Default Address
-                  </h2>
-                  <div className="border border-gray-200 rounded-lg p-4">
-                    <div className="flex justify-between items-start">
-                      <div className="flex-1">
-                        <div className="flex items-center gap-2 mb-2">
-                          <User className="w-4 h-4 text-gray-600" />
-                          <span className="font-medium text-gray-900">
-                            {defaultAddress.name}
-                          </span>
-                        </div>
-                        <div className="flex items-start gap-2 mb-2">
-                          <MapPin className="w-4 h-4 text-gray-600 mt-0.5" />
-                          <div className="text-gray-700">
-                            <div>{defaultAddress.address}</div>
-                            <div>
-                              {defaultAddress.city} - {defaultAddress.pincode},{" "}
-                              {defaultAddress.state}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <Phone className="w-4 h-4 text-gray-600" />
-                          <span className="text-gray-700">
-                            {defaultAddress.phone}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="flex gap-4">
-                        <button
-                          onClick={() => handleEditAddress(defaultAddress)}
-                          className="text-blue-600 hover:text-blue-800 text-sm font-medium"
-                        >
-                          EDIT
-                        </button>
-                        <div className="w-px bg-gray-300"></div>
-                        <button
-                          onClick={() => handleDeleteAddress(defaultAddress.id)}
-                          className="text-red-600 hover:text-red-800 text-sm font-medium"
-                        >
-                          REMOVE
-                        </button>
-                      </div>
+              {/* Saved address cards */}
+              {allAddresses.length > 0 && (
+                <section aria-label="Your saved addresses" className="mt-7">
+                  <div className="mb-4 flex items-end justify-between gap-3">
+                    <div>
+                      <h2 className="text-lg font-bold text-slate-900">Your places</h2>
+                      <p className="mt-1 text-sm text-slate-500">{allAddresses.length} saved {allAddresses.length === 1 ? "address" : "addresses"}</p>
                     </div>
+                    <span className="hidden items-center gap-1.5 text-xs font-medium text-slate-500 sm:inline-flex"><Check className="h-4 w-4 text-emerald-600" /> Securely saved to your account</span>
                   </div>
-                </div>
-              )}
-
-              {/* Other Addresses Section */}
-              {otherAddresses.length > 0 && (
-                <div>
-                  <h2 className="text-lg font-bold text-gray-900 mb-4 uppercase">
-                    Other Addresses
-                  </h2>
-                  <div className="space-y-4">
-                    {otherAddresses.map((address) => (
-                      <div
-                        key={address.id}
-                        className="border border-gray-200 rounded-lg p-4"
-                      >
-                        <div className="flex justify-between items-start">
-                          <div className="flex-1">
-                            <div className="flex items-center gap-2 mb-2">
-                              <User className="w-4 h-4 text-gray-600" />
-                              <span className="font-medium text-gray-900">
-                                {address.name}
-                              </span>
-                              <span className="text-xs bg-gray-100 text-gray-600 px-2 py-1 rounded">
-                                {address.label}
-                              </span>
-                            </div>
-                            <div className="flex items-start gap-2 mb-2">
-                              <MapPin className="w-4 h-4 text-gray-600 mt-0.5" />
-                              <div className="text-gray-700">
-                                <div>{address.address}</div>
-                                <div>
-                                  {address.city} - {address.pincode},{" "}
-                                  {address.state}
-                                </div>
+                  <div className="grid gap-4 lg:grid-cols-2">
+                    {allAddresses.map((address) => (
+                      <article key={address.id} className={`relative flex min-w-0 flex-col rounded-2xl border p-5 transition hover:-translate-y-0.5 hover:shadow-md ${address.isDefault ? "border-blue-200 bg-gradient-to-br from-blue-50/80 to-white shadow-sm" : "border-slate-200 bg-white hover:border-slate-300"}`}>
+                        <div className="mb-5 flex items-start justify-between gap-3">
+                          <div className="flex min-w-0 items-center gap-3">
+                            <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${address.isDefault ? "bg-blue-100 text-blue-700" : "bg-slate-100 text-slate-600"}`}><MapPin className="h-5 w-5" /></div>
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="truncate font-semibold text-slate-900">{address.name || "Delivery address"}</h3>
+                                <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-slate-600">{address.label || "Home"}</span>
                               </div>
+                              {address.isDefault && <span className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-blue-700"><Check className="h-3.5 w-3.5" /> Default delivery address</span>}
                             </div>
-                            <div className="flex items-center gap-2">
-                              <Phone className="w-4 h-4 text-gray-600" />
-                              <span className="text-gray-700">
-                                {address.phone}
-                              </span>
-                            </div>
-                          </div>
-                          <div className="flex gap-4">
-                            <button
-                              onClick={() => handleSetDefault(address.id)}
-                              className="text-blue-600 hover:text-blue-800 text-sm font-medium"
-                            >
-                              SET AS DEFAULT
-                            </button>
-                            <button
-                              onClick={() => handleEditAddress(address)}
-                              className="text-blue-600 hover:text-blue-800 text-sm font-medium"
-                            >
-                              EDIT
-                            </button>
-                            <div className="w-px bg-gray-300"></div>
-                            <button
-                              onClick={() => handleDeleteAddress(address.id)}
-                              className="text-red-600 hover:text-red-800 text-sm font-medium"
-                            >
-                              REMOVE
-                            </button>
                           </div>
                         </div>
-                      </div>
+                        <div className="flex-1 space-y-3 text-sm">
+                          <div className="flex items-start gap-2.5 text-slate-700"><MapPin className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" /><p className="leading-6">{address.address}<br />{address.city} – {address.pincode}, {address.state}</p></div>
+                          <div className="flex items-center gap-2.5 text-slate-600"><Phone className="h-4 w-4 shrink-0 text-slate-400" /><span>{address.phone}</span></div>
+                        </div>
+                        <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4">
+                          {!address.isDefault && <button onClick={() => handleSetDefault(address.id)} disabled={isSettingDefaultAddress || isDeletingAddress} className="mr-auto rounded-lg px-3 py-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-50 disabled:opacity-50">Set as default</button>}
+                          {address.isDefault && <span className="mr-auto text-xs font-medium text-slate-400">Ready for checkout</span>}
+                          <button onClick={() => handleEditAddress(address)} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"><Pencil className="h-3.5 w-3.5" /> Edit</button>
+                          <button onClick={() => handleDeleteAddress(address.id)} disabled={isDeletingAddress || isSettingDefaultAddress} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 transition hover:border-red-200 hover:bg-red-50 hover:text-red-700 disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" /> Remove</button>
+                        </div>
+                      </article>
                     ))}
                   </div>
-                </div>
+                </section>
               )}
 
               {/* Add/Edit Form Modal */}
@@ -571,16 +476,18 @@ const AddressesPage: React.FC = () => {
                   onSave={async (newAddress) => {
                     try {
                       // Prepare address data for backend API
-                      // Note: lat/lng will be auto-generated by backend geocoding
                       const addressData = {
                         name: newAddress.name,
                         label: newAddress.label,
                         pincode: newAddress.pincode,
                         city: newAddress.city,
                         state: newAddress.state,
+                        postal_district: newAddress.postal_district,
+                        admin_district: newAddress.admin_district,
                         addressLine: newAddress.address,
                         phone: newAddress.phone,
-                        isDefault: addresses.length === 0 ? true : false, // First address is default
+                        isDefault: editingAddress?.isDefault ?? (addresses.length === 0),
+                        ...getValidAddressCoordinates(newAddress.lat, newAddress.lng),
                       };
 
                       if (editingAddress) {
@@ -607,7 +514,6 @@ const AddressesPage: React.FC = () => {
                           : "Address added successfully!"
                       );
                     } catch (error: any) {
-                      console.error("❌ Error saving address to backend:", error);
                       showError(
                         error?.data?.message || 
                         error?.message || 
@@ -615,6 +521,7 @@ const AddressesPage: React.FC = () => {
                       );
                     }
                   }}
+                  isSaving={isAddingAddress || isUpdatingAddress}
                 />
               )}
             </div>
@@ -630,7 +537,8 @@ interface AddressFormProps {
   address?: Address | null;
   autoFillData?: Partial<Address> | null;
   onClose: () => void;
-  onSave: (address: Omit<Address, "id" | "isDefault">) => void;
+  onSave: (address: Omit<Address, "id" | "isDefault"> & { postal_district?: string; admin_district?: string }) => void;
+  isSaving?: boolean;
 }
 
 const AddressForm: React.FC<AddressFormProps> = ({
@@ -638,6 +546,7 @@ const AddressForm: React.FC<AddressFormProps> = ({
   autoFillData,
   onClose,
   onSave,
+  isSaving = false,
 }) => {
   // Priority: address (for editing) > autoFillData (from location) > empty
   const [formData, setFormData] = useState({
@@ -650,10 +559,15 @@ const AddressForm: React.FC<AddressFormProps> = ({
     pincode: address?.pincode || autoFillData?.pincode || "",
     phone: address?.phone || autoFillData?.phone || "",
     label: address?.label || "HOME",
+    ...getValidAddressCoordinates(
+      address?.lat ?? autoFillData?.lat,
+      address?.lng ?? autoFillData?.lng
+    ),
   });
 
   const [availableCities, setAvailableCities] = useState<string[]>([]);
   const [showCityDropdown, setShowCityDropdown] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const [pincodeStatus, setPincodeStatus] = useState<{
     message: string;
@@ -778,12 +692,15 @@ const AddressForm: React.FC<AddressFormProps> = ({
   const handlePincodeChange = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
+    setFormError(null);
     const raw = e.target.value;
     const cleanedPincode = raw.replace(/\D/g, "").slice(0, 6);
 
     setFormData((prev) => ({
       ...prev,
       pincode: cleanedPincode,
+      lat: undefined,
+      lng: undefined,
     }));
 
     setPincodeStatus({
@@ -807,7 +724,8 @@ const AddressForm: React.FC<AddressFormProps> = ({
   };
 
   const handleCitySelection = (city: string) => {
-    setFormData((prev) => ({ ...prev, city }));
+    setFormError(null);
+    setFormData((prev) => ({ ...prev, city, lat: undefined, lng: undefined }));
     setShowCityDropdown(false);
   };
 
@@ -828,43 +746,36 @@ const AddressForm: React.FC<AddressFormProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-
-    // Log payload before submission
-    console.info("[handleSubmit] Submitting address payload:", formData);
+    setFormError(null);
 
     // Validate pincode format
     if (!formData.pincode || formData.pincode.length !== 6 || !/^\d{6}$/.test(formData.pincode)) {
-      console.error("[handleSubmit] Invalid pincode:", formData.pincode);
+      setFormError("Enter a valid six-digit pincode.");
       return;
     }
 
     // Validate required fields
     if (!formData.city || formData.city.trim() === "") {
-      console.error("[handleSubmit] Missing or empty city:", formData.city);
+      setFormError("Enter a city or village.");
       return;
     }
 
     if (!formData.address || formData.address.trim() === "") {
-      console.error("[handleSubmit] Missing or empty address line:", formData.address);
+      setFormError("Enter your delivery address.");
       return;
     }
 
     if (!formData.state || formData.state.trim() === "") {
-      console.error("[handleSubmit] Missing or empty state:", formData.state);
+      setFormError("Select a valid pincode so the state can be resolved.");
       return;
     }
 
     // Check if pincode is deliverable before submitting
     if (!pincodeStatus.isResolved || pincodeStatus.isChecking || !pincodeStatus.isDeliverable) {
-      console.error("[handleSubmit] Pincode not deliverable:", {
-        isResolved: pincodeStatus.isResolved,
-        isChecking: pincodeStatus.isChecking,
-        isDeliverable: pincodeStatus.isDeliverable,
-      });
+      setFormError("Confirm that delivery is available for this pincode.");
       return; // Don't submit if not deliverable
     }
 
-    console.info("[handleSubmit] All validations passed, submitting to backend");
     onSave(formData);
   };
 
@@ -897,6 +808,11 @@ const AddressForm: React.FC<AddressFormProps> = ({
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
+            {formError && (
+              <div role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                {formError}
+              </div>
+            )}
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">
                 Name <span className="text-red-500">*</span>
@@ -952,9 +868,10 @@ const AddressForm: React.FC<AddressFormProps> = ({
               <input
                 type="text"
                 value={cleanCityDisplayLabel(formData.city)}
-                onChange={(e) =>
-                  setFormData({ ...formData, city: e.target.value })
-                }
+                onChange={(e) => {
+                  setFormError(null);
+                  setFormData((prev) => ({ ...prev, city: e.target.value, lat: undefined, lng: undefined }))
+                }}
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                 required
               />
@@ -1012,9 +929,10 @@ const AddressForm: React.FC<AddressFormProps> = ({
               </label>
               <textarea
                 value={formData.address}
-                onChange={(e) =>
-                  setFormData({ ...formData, address: e.target.value })
-                }
+                onChange={(e) => {
+                  setFormError(null);
+                  setFormData((prev) => ({ ...prev, address: e.target.value, lat: undefined, lng: undefined }))
+                }}
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                 rows={3}
                 required
@@ -1063,6 +981,7 @@ const AddressForm: React.FC<AddressFormProps> = ({
               <button
                 type="button"
                 onClick={onClose}
+                disabled={isSaving}
                 className="flex-1 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"
               >
                 Cancel
@@ -1070,6 +989,7 @@ const AddressForm: React.FC<AddressFormProps> = ({
               <button
                 type="submit"
                 disabled={
+                  isSaving ||
                   pincodeStatus.isChecking ||
                   !pincodeStatus.isResolved ||
                   !pincodeStatus.isDeliverable ||
@@ -1077,6 +997,7 @@ const AddressForm: React.FC<AddressFormProps> = ({
                   !formData.city.trim()
                 }
                 className={`flex-1 px-4 py-2 rounded-lg transition-colors ${
+                  isSaving ||
                   pincodeStatus.isChecking ||
                   !pincodeStatus.isResolved ||
                   !pincodeStatus.isDeliverable ||
@@ -1086,7 +1007,7 @@ const AddressForm: React.FC<AddressFormProps> = ({
                     : "bg-blue-600 text-white hover:bg-blue-700"
                 }`}
               >
-                {address ? "Update Address" : "Add Address"}
+                {isSaving ? "Saving…" : address ? "Update Address" : "Add Address"}
               </button>
             </div>
           </form>

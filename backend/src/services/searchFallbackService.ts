@@ -1,5 +1,6 @@
 import { logger } from '../utils/logger';
 import { Product } from "../models/Product";
+import { Review } from "../models/Review";
 import { escapeRegex } from "../utils/regex";
 import { normalizeProductImages } from "../domains/catalog/controllers/productController";
 
@@ -58,6 +59,31 @@ export class SearchFallbackService {
     isSellable: { $ne: false },
   };
 
+  private buildRatingStages(rating?: number, sortBy?: SearchOptions["sortBy"]): any[] {
+    if (rating === undefined && sortBy !== "rating") return [];
+    const stages: any[] = [
+      {
+        $lookup: {
+          from: Review.collection.name,
+          let: { productId: { $toString: "$_id" } },
+          pipeline: [
+            { $match: { $expr: { $eq: ["$productId", "$$productId"] } } },
+            { $group: { _id: null, averageRating: { $avg: "$rating" }, totalReviews: { $sum: 1 } } },
+          ],
+          as: "reviewRatingStats",
+        },
+      },
+      {
+        $addFields: {
+          averageRating: { $ifNull: [{ $arrayElemAt: ["$reviewRatingStats.averageRating", 0] }, 0] },
+          totalReviews: { $ifNull: [{ $arrayElemAt: ["$reviewRatingStats.totalReviews", 0] }, 0] },
+        },
+      },
+    ];
+    if (rating !== undefined) stages.push({ $match: { averageRating: { $gte: rating } } });
+    return stages;
+  }
+
   // Helper to normalize images using the same function as other endpoints
   private async normalizeImages(product: any): Promise<any[]> {
     const normalized = await normalizeProductImages(product);
@@ -94,6 +120,7 @@ export class SearchFallbackService {
       category,
       minPrice,
       maxPrice,
+      rating,
       sortBy = 'relevance',
       sortOrder = 'desc',
       suggest = false
@@ -117,11 +144,11 @@ export class SearchFallbackService {
       // Build match stages
       const matchStages: any[] = [];
 
-      // Lifecycle filter (must always apply)
-      matchStages.push({ $match: this.SELLABLE_PRODUCT_MATCH });
-
       // Text search stage (if text index exists)
-      const textMatch: any = {};
+      // Mongo requires a $text match to be the first $match stage in an
+      // aggregation. Keep lifecycle and optional filters in the same stage so
+      // text search remains active without weakening sellability constraints.
+      const textMatch: any = { ...this.SELLABLE_PRODUCT_MATCH };
       if (searchQuery) {
         textMatch.$text = { $search: searchQuery };
       }
@@ -138,9 +165,8 @@ export class SearchFallbackService {
         if (maxPrice !== undefined) textMatch.price.$lte = maxPrice;
       }
 
-      if (Object.keys(textMatch).length > 0) {
-        matchStages.push({ $match: textMatch });
-      }
+      matchStages.push({ $match: textMatch });
+      const ratingStages = this.buildRatingStages(rating, sortBy);
 
       // Add scoring stage
       const addFieldsStage: any = {
@@ -200,6 +226,7 @@ export class SearchFallbackService {
 
       const pipeline: any[] = [
         ...matchStages,
+        ...ratingStages,
         addFieldsStage
       ];
 
@@ -213,6 +240,8 @@ export class SearchFallbackService {
         sortStage.createdAt = sortOrder === 'asc' ? 1 : -1;
       } else if (sortBy === 'sales') {
         sortStage.sales = sortOrder === 'asc' ? 1 : -1;
+      } else if (sortBy === 'rating') {
+        sortStage.averageRating = sortOrder === 'asc' ? 1 : -1;
       } else {
         // Default: sort by score desc, then createdAt desc
         sortStage.score = -1;
@@ -237,6 +266,8 @@ export class SearchFallbackService {
                 category: 1,
                 images: 1,
                 stock: 1,
+                averageRating: 1,
+                totalReviews: 1,
                 description: 1,
                 score: 1,
                 sales: 1,
@@ -263,6 +294,8 @@ export class SearchFallbackService {
         category: product.category || "Products",
         images: await this.normalizeImages(product),
         stock: typeof product.stock === "number" ? product.stock : 0,
+        rating: product.averageRating ?? 0,
+        totalReviews: product.totalReviews ?? 0,
         snippet: suggest ? undefined : this.createSnippet(product.description, searchQuery),
         score: product.score
       })));
@@ -296,25 +329,83 @@ export class SearchFallbackService {
 
   // Fallback simple regex search if aggregation fails
   private async fallbackRegexSearch(options: SearchOptions): Promise<SearchResult> {
-    const { q, page = 1, limit = 12, suggest = false } = options;
+    const {
+      q,
+      page = 1,
+      limit = 12,
+      category,
+      minPrice,
+      maxPrice,
+      rating,
+      sortBy = "relevance",
+      sortOrder = "desc",
+      suggest = false,
+    } = options;
     const searchQuery = q.trim();
     const escapedQuery = escapeRegex(searchQuery);
     const skip = (page - 1) * limit;
 
-    const products = await Product.find({
+    const regex = { $regex: escapedQuery, $options: "i" };
+    const filter: Record<string, any> = {
       ...this.SELLABLE_PRODUCT_MATCH,
-      name: { $regex: escapedQuery, $options: "i" }
-    })
-      .select("_id name slug price category images description sales views createdAt stock")
-      .sort({ sales: -1, views: -1, createdAt: -1 })
-      .skip(skip)
-      .limit(suggest ? 8 : limit)
-      .lean()
-      .exec();
+      $or: [
+        { name: regex },
+        { description: regex },
+        { category: regex },
+        { tags: regex },
+      ],
+    };
+    if (category) filter.category = category;
+    if (minPrice !== undefined || maxPrice !== undefined) {
+      filter.price = {};
+      if (minPrice !== undefined) filter.price.$gte = minPrice;
+      if (maxPrice !== undefined) filter.price.$lte = maxPrice;
+    }
 
-    const total = await Product.countDocuments({
-      name: { $regex: escapedQuery, $options: "i" }
-    });
+    const sort: Record<string, 1 | -1> = {};
+    if (sortBy === "price") sort.price = sortOrder === "asc" ? 1 : -1;
+    else if (sortBy === "newest") sort.createdAt = sortOrder === "asc" ? 1 : -1;
+    else if (sortBy === "sales") sort.sales = sortOrder === "asc" ? 1 : -1;
+    else if (sortBy === "rating") sort.averageRating = sortOrder === "asc" ? 1 : -1;
+    else {
+      sort.sales = -1;
+      sort.views = -1;
+      sort.createdAt = -1;
+    }
+
+    const pipeline = [
+      { $match: filter },
+      ...this.buildRatingStages(rating, sortBy),
+      { $sort: sort },
+      {
+        $facet: {
+          metadata: [{ $count: "total" }],
+          data: [
+            { $skip: skip },
+            { $limit: suggest ? 8 : limit },
+            {
+              $project: {
+                _id: 1,
+                name: 1,
+                slug: 1,
+                price: 1,
+                category: 1,
+                images: 1,
+                description: 1,
+                stock: 1,
+                sales: 1,
+                views: 1,
+                averageRating: 1,
+                totalReviews: 1,
+              },
+            },
+          ],
+        },
+      },
+    ];
+    const [result] = await Product.aggregate(pipeline);
+    const total = result?.metadata?.[0]?.total || 0;
+    const products = result?.data || [];
 
     const transformedProducts = await Promise.all(products.map(async (product: any) => ({
       _id: product._id,
@@ -324,6 +415,8 @@ export class SearchFallbackService {
       category: product.category || "Products",
       images: await this.normalizeImages(product),
       stock: typeof product.stock === "number" ? product.stock : 0,
+      rating: product.averageRating ?? 0,
+      totalReviews: product.totalReviews ?? 0,
       snippet: suggest ? undefined : this.createSnippet(product.description, searchQuery)
     })));
 

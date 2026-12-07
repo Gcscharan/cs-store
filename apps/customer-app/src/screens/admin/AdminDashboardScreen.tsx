@@ -95,6 +95,7 @@ const AdminDashboardScreen: React.FC = () => {
   const menuItems = useMemo(
     () => [
       { title: 'Products Management', screen: 'AdminProducts', iconName: 'cube-outline' as const },
+      { title: 'Inventory Management', screen: 'AdminInventory', iconName: 'layers-outline' as const },
       { title: 'Users Management', screen: 'AdminUsers', iconName: 'people-outline' as const },
       { title: 'Orders Management', screen: 'AdminOrders', iconName: 'cart-outline' as const },
       { title: 'Delivery Partners', screen: 'AdminDeliveryBoys', iconName: 'bicycle-outline' as const },
@@ -121,8 +122,6 @@ const AdminDashboardScreen: React.FC = () => {
     await storage.removeItem('accessToken');
     await storage.removeItem('refreshToken');
     
-    // 5. Minimal logging
-    console.log("🚪 LOGOUT COMPLETE", {userId: user?.id, time: Date.now()});
   };
 
   const renderHeader = () => (

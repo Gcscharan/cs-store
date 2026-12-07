@@ -1,28 +1,33 @@
 /**
- * Route Assignment Service — Single-Cluster Mode
+ * Route Assignment Service
  *
- * Simplified routing for single-driver delivery.
- * All orders → ONE route → assigned to ONE delivery boy.
+ * Supports Google Routes based customer-cluster previews and the existing
+ * single-route assignment pipeline.
  *
- * Pipeline:
- *   All Orders → Nearest Neighbor → 2-opt → Quality Check
+ * Customer cluster preview:
+ *   PACKED orders → Google road-distance clusters → Google optimized road routes
  *
- * No clustering, no splitting — admin assigns the full route to one driver.
+ * Existing route assignment:
+ *   orders → Nearest Neighbor → 2-opt → one route
  *
  * @module cvrpRouteAssignmentService
  */
 
 import { calculateHaversineDistance } from "../utils/routeUtils";
 import { logger } from "../utils/logger";
+import {
+  getGoogleOptimizedRoute,
+  getGoogleRouteDistanceMatrix,
+} from "../utils/distanceCalculator";
+import { DISPATCH_WAREHOUSE } from "../config/warehouse";
 
 // ============================================================================
 // CONSTANTS & CONFIGURATION
 // ============================================================================
 
-const WAREHOUSE_DEPOT = {
-  lat: parseFloat(process.env.WAREHOUSE_LAT || '17.094'),
-  lng: parseFloat(process.env.WAREHOUSE_LNG || '80.598'),
-  pincode: parseInt(process.env.WAREHOUSE_PINCODE || '521235'),
+const WAREHOUSE_DEPOT: { lat: number; lng: number; pincode: number } = {
+  ...DISPATCH_WAREHOUSE,
+  pincode: Number(DISPATCH_WAREHOUSE.pincode),
 };
 
 const VEHICLE_TYPE_REQUIRED = "AUTO";
@@ -35,18 +40,19 @@ const TWO_OPT_MAX_ITERATIONS = parseInt(process.env.ROUTE_TWO_OPT_ITERATIONS || 
 const SOFT_LIMIT_DISTANCE_KM = 60;
 const SOFT_LIMIT_ORDER_COUNT = 40;
 
-// Capacity / distance bounds (recovered from prior implementation). Used by the
-// legacy multi-cluster helpers below; the live single-cluster pipeline ignores
-// capacity but these are required for the deprecated/script code paths to compile.
+// Capacity / distance bounds used by the existing automated route pipelines.
 const AUTO_CAPACITY_MIN = parseInt(process.env.ROUTE_CAPACITY_MIN || '20');
 const AUTO_CAPACITY_MAX = parseInt(process.env.ROUTE_CAPACITY_MAX || '30');
 const MAX_AUTO_ROUTE_DISTANCE_KM = parseFloat(process.env.ROUTE_MAX_DISTANCE_KM || '35');
 const LOCALITY_RADIUS_KM = parseFloat(process.env.ROUTE_LOCALITY_RADIUS_KM || '0.5');
-const CLUSTER_RADIUS_KM = parseFloat(process.env.ROUTE_CLUSTER_RADIUS_KM || '3');
+const CLUSTER_DRIVING_DISTANCE_KM = parseFloat(
+  process.env.ROUTE_CLUSTER_DRIVING_DISTANCE_KM || process.env.ROUTE_CLUSTER_RADIUS_KM || '3'
+);
 const QUALITY_AVG_DIST_THRESHOLD_KM = parseFloat(process.env.ROUTE_QUALITY_AVG_DIST_KM || '5');
 
-export const PREVIEW_CAPACITY = 1; // not used anymore, kept for API compat
-export const PREVIEW_MAX_DISTANCE_KM = 999999; // not used anymore
+export const PREVIEW_CAPACITY = 5;
+export const PREVIEW_MAX_DISTANCE_KM = 35;
+export const PREVIEW_CLUSTER_DRIVING_DISTANCE_KM = CLUSTER_DRIVING_DISTANCE_KM;
 
 // ============================================================================
 // TYPE DEFINITIONS
@@ -64,6 +70,7 @@ export interface VehicleInput {
   type: string;
   capacity?: number; // Optional override
   maxDistanceKm?: number; // Optional override (used for preview)
+  clusterDrivingDistanceKm?: number; // Optional maximum Google driving distance from the anchor customer
 }
 
 export interface Route {
@@ -83,6 +90,7 @@ export interface Route {
   // Outlier fields
   isOutlierRoute: boolean;
   outlierReason?: string;
+  distanceSource?: "GOOGLE_ROUTES";
 }
 
 export interface RouteAssignmentResult {
@@ -93,6 +101,7 @@ export interface RouteAssignmentResult {
   };
   vehicleType: string;
   routes: Route[];
+  unroutableOrderIds?: string[];
   metadata: {
     totalOrders: number;
     totalRoutes: number;
@@ -159,105 +168,9 @@ function validateInputs(
   }
 }
 
-// ============================================================================
-// LAYER 1: GREEDY DISTANCE-BASED CLUSTERING
-// (Replaces Angular Sweep — produces tight geographic clusters)
-//
-// Algorithm:
-//   1. Sort all orders by distance from warehouse (deterministic seed order)
-//   2. Pick the nearest unassigned order as cluster seed
-//   3. Greedily add nearest orders to the cluster while:
-//      - cluster size < maxOrders
-//      - order is within CLUSTER_RADIUS_KM of cluster centroid
-//   4. Repeat until all orders are assigned
-//
-// Result: Each cluster is a tight geographic group, not a directional sweep.
-// ============================================================================
-
-function computeGreedyClusters(
-  orders: OrderInput[],
-  maxOrders: number,
-  maxDistanceKm: number
-): OrderWithMetadata[][] {
-  // Attach haversine distance from warehouse to each order
-  const withMeta: OrderWithMetadata[] = orders.map((o) => ({
-    ...o,
-    angle: 0, // unused in greedy mode
-    distance: calculateHaversineDistance(WAREHOUSE_DEPOT, { lat: o.lat, lng: o.lng }),
-  }));
-
-  // Deterministic seed order: nearest to warehouse first, then by orderId
-  withMeta.sort((a, b) => {
-    if (Math.abs(a.distance - b.distance) > 0.001) return a.distance - b.distance;
-    return a.orderId.localeCompare(b.orderId);
-  });
-
-  const unassigned = new Set<OrderWithMetadata>(withMeta);
-  const clusters: OrderWithMetadata[][] = [];
-
-  while (unassigned.size > 0) {
-    // Seed: pick the nearest unassigned order to warehouse
-    const seed = Array.from(unassigned).reduce((best, o) =>
-      o.distance < best.distance ? o : best
-    );
-
-    const cluster: OrderWithMetadata[] = [seed];
-    unassigned.delete(seed);
-
-    // Grow cluster: add nearest orders within radius and capacity
-    while (cluster.length < maxOrders && unassigned.size > 0) {
-      // Compute current centroid
-      const centroid = {
-        lat: cluster.reduce((s, o) => s + o.lat, 0) / cluster.length,
-        lng: cluster.reduce((s, o) => s + o.lng, 0) / cluster.length,
-      };
-
-      // Find nearest unassigned order to centroid within radius
-      let bestOrder: OrderWithMetadata | null = null;
-      let bestDist = Infinity;
-
-      for (const candidate of unassigned) {
-        const d = calculateHaversineDistance(centroid, { lat: candidate.lat, lng: candidate.lng });
-        if (d <= CLUSTER_RADIUS_KM && d < bestDist) {
-          bestDist = d;
-          bestOrder = candidate;
-        }
-      }
-
-      if (!bestOrder) break; // No more orders within radius
-
-      // Check if adding this order would exceed max route distance
-      // Estimate: current route distance + distance from last order to candidate
-      const lastOrder = cluster[cluster.length - 1];
-      const addedDist = calculateHaversineDistance(
-        { lat: lastOrder.lat, lng: lastOrder.lng },
-        { lat: bestOrder.lat, lng: bestOrder.lng }
-      );
-      const estimatedNewDist = cluster.reduce((sum, o, i) => {
-        if (i === 0) return sum + o.distance;
-        return sum + calculateHaversineDistance(
-          { lat: cluster[i - 1].lat, lng: cluster[i - 1].lng },
-          { lat: o.lat, lng: o.lng }
-        );
-      }, 0) + addedDist;
-
-      if (estimatedNewDist > maxDistanceKm) break;
-
-      cluster.push(bestOrder);
-      unassigned.delete(bestOrder);
-    }
-
-    clusters.push(cluster);
-  }
-
-  logger.info(`[CLUSTER_DISTANCE_MODE] greedy_radius | clusters=${clusters.length} | orders=${orders.length} | radius=${CLUSTER_RADIUS_KM}km`);
-
-  return clusters;
-}
-
 /**
- * Legacy: kept for reference but no longer called in main pipeline.
- * @deprecated Use computeGreedyClusters instead.
+ * Legacy directional-order helper for the existing automated route pipeline.
+ * Customer clustering uses Google Routes API road distances.
  */
 function computeAngularSweep(orders: OrderInput[]): OrderWithMetadata[] {
   const ordersWithMetadata: OrderWithMetadata[] = orders.map((order) => {
@@ -963,6 +876,136 @@ function rebalanceBoundaryOrders(routes: Route[]): Route[] {
 // ============================================================================
 
 export class CVRPRouteAssignmentService {
+  /**
+   * Group packed customer orders by Google driving distances, then optimize the
+   * stop sequence with Google Routes. This is preview-safe and does not persist
+   * or assign routes.
+   */
+  async computeCustomerClusters(
+    orders: OrderInput[],
+    vehicle: VehicleInput
+  ): Promise<RouteAssignmentResult> {
+    const startTime = Date.now();
+    if (vehicle.type !== VEHICLE_TYPE_REQUIRED) {
+      throw new Error(`Vehicle type must be ${VEHICLE_TYPE_REQUIRED}, got ${vehicle.type}`);
+    }
+
+    if (orders.length === 0) {
+      return {
+        warehouse: { lat: WAREHOUSE_DEPOT.lat, lng: WAREHOUSE_DEPOT.lng, pincode: WAREHOUSE_DEPOT.pincode },
+        vehicleType: VEHICLE_TYPE_REQUIRED,
+        routes: [],
+        unroutableOrderIds: [],
+        metadata: { totalOrders: 0, totalRoutes: 0, averageOrdersPerRoute: 0, computationTimeMs: 0 },
+      };
+    }
+
+    for (const order of orders) {
+      if (!Number.isFinite(order.lat) || !Number.isFinite(order.lng)) {
+        throw new Error(`Order ${order.orderId} missing valid lat/lng coordinates`);
+      }
+    }
+
+    const maxOrders = Number.isFinite(vehicle.capacity) && Number(vehicle.capacity) > 0
+      ? Math.floor(Number(vehicle.capacity))
+      : AUTO_CAPACITY_MAX;
+    const maxDistanceKm = Number.isFinite(vehicle.maxDistanceKm) && Number(vehicle.maxDistanceKm) > 0
+      ? Number(vehicle.maxDistanceKm)
+      : MAX_AUTO_ROUTE_DISTANCE_KM;
+    const clusterDrivingDistanceKm = Number.isFinite(vehicle.clusterDrivingDistanceKm) && Number(vehicle.clusterDrivingDistanceKm) > 0
+      ? Number(vehicle.clusterDrivingDistanceKm)
+      : CLUSTER_DRIVING_DISTANCE_KM;
+
+    // Use Google road distances for the warehouse seed order and each
+    // customer's neighborhood. No Haversine fallback is used in this path.
+    const fromWarehouse = await getGoogleRouteDistanceMatrix(
+      [WAREHOUSE_DEPOT],
+      orders.map(({ lat, lng }) => ({ lat, lng }))
+    );
+    const unroutableOrderIds: string[] = [];
+    const unassigned = orders
+      .map((order, index) => ({ order, distanceKm: fromWarehouse[0][index]?.distanceKm ?? null }))
+      .filter((entry) => {
+        if (entry.distanceKm === null) {
+          unroutableOrderIds.push(entry.order.orderId);
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) =>
+        (a.distanceKm as number) - (b.distanceKm as number) ||
+        a.order.orderId.localeCompare(b.order.orderId)
+      )
+      .map((entry) => entry.order);
+
+    const routes: Route[] = [];
+    while (unassigned.length > 0) {
+      const seed = unassigned.shift()!;
+      const cluster: OrderInput[] = [seed];
+      let optimizedRoute = await getGoogleOptimizedRoute(WAREHOUSE_DEPOT, cluster);
+
+      if (unassigned.length > 0 && maxOrders > 1) {
+        const customerDistances = await getGoogleRouteDistanceMatrix(
+          [seed],
+          unassigned.map(({ lat, lng }) => ({ lat, lng }))
+        );
+        const candidates = unassigned
+          .map((order, index) => ({ order, distanceKm: customerDistances[0][index]?.distanceKm ?? null }))
+          .filter((entry): entry is { order: OrderInput; distanceKm: number } =>
+            entry.distanceKm !== null && entry.distanceKm <= clusterDrivingDistanceKm
+          )
+          .sort((a, b) => a.distanceKm - b.distanceKm || a.order.orderId.localeCompare(b.order.orderId));
+
+        for (const { order: candidate } of candidates) {
+          if (cluster.length >= maxOrders) break;
+          const proposedCluster = [...cluster, candidate];
+          const proposedRoute = await getGoogleOptimizedRoute(WAREHOUSE_DEPOT, proposedCluster);
+          if (proposedRoute.distanceMeters / 1000 > maxDistanceKm) continue;
+
+          cluster.push(candidate);
+          optimizedRoute = proposedRoute;
+          const candidateIndex = unassigned.findIndex((order) => order.orderId === candidate.orderId);
+          if (candidateIndex >= 0) unassigned.splice(candidateIndex, 1);
+        }
+      }
+
+      const totalDistanceKm = optimizedRoute.distanceMeters / 1000;
+      const route: Route = {
+        routeId: `AUTO-R-${String(routes.length + 1).padStart(2, "0")}`,
+        deliveryBoyId: null,
+        orderCount: optimizedRoute.orderIds.length,
+        totalDistanceKm,
+        estimatedTimeMin: Math.ceil(optimizedRoute.durationSeconds / 60) + optimizedRoute.orderIds.length * STOP_TIME_PER_ORDER_MIN,
+        orders: optimizedRoute.orderIds,
+        routePath: ["WAREHOUSE", ...optimizedRoute.orderIds],
+        hubId: "warehouse",
+        hubName: "Warehouse (Local)",
+        tier: "local",
+        depotLat: WAREHOUSE_DEPOT.lat,
+        depotLng: WAREHOUSE_DEPOT.lng,
+        isOutlierRoute: totalDistanceKm > maxDistanceKm,
+        outlierReason: totalDistanceKm > maxDistanceKm
+          ? `Google road route exceeds ${maxDistanceKm} km`
+          : undefined,
+        distanceSource: "GOOGLE_ROUTES",
+      };
+      routes.push(route);
+    }
+
+    return {
+      warehouse: { lat: WAREHOUSE_DEPOT.lat, lng: WAREHOUSE_DEPOT.lng, pincode: WAREHOUSE_DEPOT.pincode },
+      vehicleType: VEHICLE_TYPE_REQUIRED,
+      routes,
+      unroutableOrderIds,
+      metadata: {
+        totalOrders: orders.length - unroutableOrderIds.length,
+        totalRoutes: routes.length,
+        averageOrdersPerRoute: routes.length > 0 ? (orders.length - unroutableOrderIds.length) / routes.length : 0,
+        computationTimeMs: Date.now() - startTime,
+      },
+    };
+  }
+
   /**
    * Computes a SINGLE optimized route for all orders.
    * All orders → one route → assigned to one delivery boy.

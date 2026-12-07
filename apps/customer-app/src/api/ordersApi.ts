@@ -14,6 +14,23 @@ export const ordersApi = baseApi.injectEndpoints({
           limit: params?.limit,
         },
       }),
+      // The API wraps pagination in `pagination` and returns `pages`; normalize
+      // it here so consumers can use one stable, flat page contract.
+      transformResponse: (response: {
+        orders?: Order[];
+        pagination?: { page?: number; limit?: number; total?: number; pages?: number };
+      }) => {
+        const pagination = response?.pagination || {};
+        const page = Number(pagination.page || 1);
+        const totalPages = Number(pagination.pages || 0);
+        return {
+          orders: Array.isArray(response?.orders) ? response.orders : [],
+          page,
+          total: Number(pagination.total || 0),
+          totalPages,
+          hasMore: page < totalPages,
+        };
+      },
       providesTags: ['Orders'],
     }),
 
@@ -38,15 +55,6 @@ export const ordersApi = baseApi.injectEndpoints({
         url: `/orders/${orderId}/cancel`,
         method: 'PUT',
         data: { reason },
-      }),
-      invalidatesTags: ['Orders', 'Order'],
-    }),
-
-    requestRefund: builder.mutation<{ success: boolean; refundId?: string }, { orderId: string; reason: string; amount?: number }>({
-      query: ({ orderId, ...data }) => ({
-        url: `/orders/${orderId}/refund`,
-        method: 'POST',
-        data,
       }),
       invalidatesTags: ['Orders', 'Order'],
     }),
@@ -118,7 +126,6 @@ export const {
   useGetOrderByIdQuery,
   useGetOrderTrackingQuery,
   useCancelOrderMutation,
-  useRequestRefundMutation,
   useGetOrderInvoiceQuery,
   useCreateOrderMutation,
   useVerifyUPIMutation,

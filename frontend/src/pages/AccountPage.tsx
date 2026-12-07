@@ -9,6 +9,7 @@ import {
   CreditCard,
   Globe,
   ArrowLeft,
+  Heart,
 } from "lucide-react";
 import { useSelector } from "react-redux";
 import { useNavigate } from "react-router-dom";
@@ -44,6 +45,9 @@ const AccountPage = () => {
       case t("account.orders"):
         navigate("/orders");
         break;
+      case "Wishlist":
+        navigate("/wishlist");
+        break;
       case t("account.settings"):
         navigate("/account/settings");
         break;
@@ -78,6 +82,12 @@ const AccountPage = () => {
       icon: CreditCard,
       label: t("account.orders"),
       description: t("account.ordersDescription"),
+      action: "navigate",
+    },
+    {
+      icon: Heart,
+      label: "Wishlist",
+      description: "View and manage products saved to your account.",
       action: "navigate",
     },
     {

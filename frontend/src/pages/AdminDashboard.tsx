@@ -11,6 +11,8 @@ import {
   BarChart3,
   CreditCard,
   Bell,
+  Boxes,
+  Activity,
 } from "lucide-react";
 
 interface DashboardStats {
@@ -39,12 +41,9 @@ const AdminDashboard: React.FC = () => {
   // Fetch dashboard stats
   useEffect(() => {
     let isMounted = true;
-    let hasRedirected = false;
-
     const fetchStats = async () => {
       try {
-        // Don't fetch if component is unmounted or already redirected
-        if (!isMounted || hasRedirected) {
+        if (!isMounted) {
           return;
         }
 
@@ -66,24 +65,14 @@ const AdminDashboard: React.FC = () => {
         });
 
         if (!response.ok) {
-          const errorData = await response.json();
-          console.error("API error response:", errorData);
-
-          // Handle token expiration/revocation
-          if (response.status === 401 || response.status === 403) {
-            console.log("AdminDashboard: Token expired/revoked, redirecting to home");
-            if (!hasRedirected) {
-              hasRedirected = true;
-              // Clear any remaining auth data
-              localStorage.removeItem("auth");
-              localStorage.removeItem("accessToken");
-              localStorage.removeItem("refreshToken");
-              localStorage.removeItem("user");
-              // Redirect to home page, not login
-              window.location.href = "/";
-            }
-            return;
+          if (response.status === 401) {
+            throw new Error("Your session could not be authorized. Sign in again, then retry.");
           }
+          if (response.status === 403) {
+            throw new Error("This account does not have permission to view admin statistics.");
+          }
+
+          const errorData = await response.json().catch(() => ({}));
 
           throw new Error(
             `Failed to fetch stats: ${errorData.error || response.statusText}`
@@ -109,6 +98,15 @@ const AdminDashboard: React.FC = () => {
   }, [tokens, isAuthenticated]);
 
   const menuItems = [
+    {
+      id: "inventory",
+      title: "Inventory Management",
+      description: "Review available stock and record audited adjustments",
+      icon: Boxes,
+      color: "bg-cyan-600",
+      hoverColor: "hover:bg-cyan-700",
+      path: "/admin/inventory",
+    },
     {
       id: "products",
       title: "Products Management",
@@ -180,6 +178,15 @@ const AdminDashboard: React.FC = () => {
       color: "bg-rose-500",
       hoverColor: "hover:bg-rose-600",
       path: "/admin/notifications/analytics",
+    },
+    {
+      id: "monitoring",
+      title: "Platform Monitoring",
+      description: "View configured service, payment, notification and queue health",
+      icon: Activity,
+      color: "bg-slate-700",
+      hoverColor: "hover:bg-slate-800",
+      path: "/admin/monitoring",
     },
     {
       id: "support",

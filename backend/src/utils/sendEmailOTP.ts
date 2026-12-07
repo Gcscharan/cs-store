@@ -3,16 +3,19 @@ import { Resend } from "resend";
 import * as nodemailer from "nodemailer";
 
 // Initialize Resend with API key from environment
-const resend = new Resend(
-  process.env.RESEND_API_KEY || "re_DnBkmXhh_JQXCyhVPPX1PNJQhZ2vKmCFx"
-);
+const getResend = (): Resend | null => {
+  const apiKey = process.env.RESEND_API_KEY;
+  return apiKey ? new Resend(apiKey) : null;
+};
 
 export const sendEmailOTP = async (
   email: string,
   otp: string
 ): Promise<void> => {
-  logger.info(`\n📧 Attempting to send OTP email to: ${email}`);
-  logger.info(`🔑 OTP: ${otp} (also logged for debugging)\n`);
+  logger.info("Attempting OTP email delivery");
+  if (process.env.NODE_ENV === "development" && process.env.MOCK_OTP === "true") {
+    logger.info("[MOCK OTP] Email verification code generated", { otp });
+  }
 
   // Try Gmail SMTP first (Primary method for OTP)
   try {
@@ -22,14 +25,14 @@ export const sendEmailOTP = async (
     const transporter = nodemailer.createTransport({
       service: 'gmail',
       auth: {
-        user: 'gcs.charan@gmail.com',
-        pass: 'lnjhscqyipztkvyu', // App password
+        user: process.env.EMAIL_USER,
+        pass: process.env.EMAIL_PASS
       },
     });
 
     // Send email
     await transporter.sendMail({
-      from: '"CS Store" <gcs.charan@gmail.com>',
+      from: `"CS Store" <${process.env.EMAIL_USER}>`,
       to: email,
       subject: 'Your CS Store OTP - Login Verification',
       html: `
@@ -68,8 +71,6 @@ export const sendEmailOTP = async (
     logger.info("=".repeat(80));
     logger.info("✅ OTP EMAIL SENT VIA GMAIL SMTP");
     logger.info("=".repeat(80));
-    logger.info(`📧 To: ${email}`);
-    logger.info(`🔑 OTP: ${otp} (for debugging)`);
     logger.info(`⏰ Valid for: 10 minutes`);
     logger.info(`📅 Time: ${new Date().toLocaleString()}`);
     logger.info("=".repeat(80));
@@ -82,6 +83,8 @@ export const sendEmailOTP = async (
     
     // Fallback to Resend API
     try {
+      const resend = getResend();
+      if (!resend) throw new Error("RESEND_API_KEY is not configured");
       const { data, error } = await resend.emails.send({
       from: "CS Store <onboarding@resend.dev>",
       to: [email],
@@ -128,10 +131,8 @@ export const sendEmailOTP = async (
       logger.info("=".repeat(80));
       logger.info("✅ OTP EMAIL SENT SUCCESSFULLY VIA RESEND");
       logger.info("=".repeat(80));
-      logger.info(`📧 To: ${email}`);
-      logger.info(`📨 Email ID: ${data?.id}`);
-      logger.info(`🔑 OTP: ${otp} (for debugging)`);
-      logger.info(`⏰ Valid for: 10 minutes`);
+        logger.info(`📨 Email ID: ${data?.id}`);
+        logger.info(`⏰ Valid for: 10 minutes`);
       logger.info(`📅 Time: ${new Date().toLocaleString()}`);
       logger.info("=".repeat(80));
       logger.info("✅ User should receive email shortly!");
@@ -144,9 +145,7 @@ export const sendEmailOTP = async (
       logger.info("=".repeat(80));
       logger.info("⚠️  EMAIL OTP SENT (CONSOLE FALLBACK)");
       logger.info("=".repeat(80));
-      logger.info(`📧 To: ${email}`);
-      logger.info(`🔑 OTP: ${otp}`);
-      logger.info(`⏰ Valid for: 10 minutes`);
+        logger.info(`⏰ Valid for: 10 minutes`);
       logger.info(`📅 Time: ${new Date().toLocaleString()}`);
       logger.info("=".repeat(80));
       logger.info("⚠️  All email services failed - OTP displayed in console for testing");

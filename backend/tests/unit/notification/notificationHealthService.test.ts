@@ -35,13 +35,9 @@ jest.mock("../../../src/models/NotificationAudit", () => ({
   },
 }));
 
-const mockSnapshotFind = jest.fn();
-jest.mock("../../../src/models/NotificationHealthSnapshot", () => ({
-  __esModule: true,
-  default: {
-    find: () => ({ sort: () => ({ lean: () => mockSnapshotFind() }) }),
-    create: jest.fn(),
-  },
+const mockReadHealthSnapshots = jest.fn();
+jest.mock("../../../src/postgres/notificationHealthSnapshots", () => ({
+  readHealthSnapshots: (...args: any[]) => mockReadHealthSnapshots(...args),
 }));
 
 // Mongoose connection state for readiness checks.
@@ -72,7 +68,7 @@ describe("NotificationHealthService", () => {
     mockRetryCount.mockResolvedValue(0);
     mockReceiptCount.mockResolvedValue(0);
     mockAuditFindOne.mockResolvedValue({ createdAt: new Date() });
-    mockSnapshotFind.mockResolvedValue([]);
+    mockReadHealthSnapshots.mockResolvedValue([]);
   });
 
   describe("scoring helpers", () => {
@@ -183,7 +179,7 @@ describe("NotificationHealthService", () => {
 
   describe("history", () => {
     test("empty window returns zeroed stats", async () => {
-      mockSnapshotFind.mockResolvedValue([]);
+      mockReadHealthSnapshots.mockResolvedValue([]);
       const hist = await getNotificationHealthHistory(24);
       expect(hist.sampleCount).toBe(0);
       expect(hist.score.avg).toBeNull();
@@ -191,7 +187,7 @@ describe("NotificationHealthService", () => {
 
     test("aggregates avg/min/max and deltas over the window", async () => {
       const base = new Date(Date.now() - 60_000);
-      mockSnapshotFind.mockResolvedValue([
+      mockReadHealthSnapshots.mockResolvedValue([
         { overall: 100, recoveriesRun: 2, escalations: 0, recentDeadLetters: 0, outboxBacklog: 0, secondsSinceLastSuccess: 5, createdAt: base },
         { overall: 80, recoveriesRun: 5, escalations: 1, recentDeadLetters: 3, outboxBacklog: 12, secondsSinceLastSuccess: 9, createdAt: new Date() },
       ]);

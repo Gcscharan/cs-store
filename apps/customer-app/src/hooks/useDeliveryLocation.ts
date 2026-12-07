@@ -142,7 +142,7 @@ export function useDeliveryLocation(isOnDuty: boolean, enabled: boolean = true) 
         console.warn('[DeliveryLocation] Suppressed harmless lifecycle error:', err?.message);
         setIsTracking(false);
       } else {
-        console.error('[DeliveryLocation] Error starting tracking:', err);
+        console.error('[DeliveryLocation] Error starting tracking:', err instanceof Error ? err.name : 'UnknownError');
         setError('Failed to start location tracking');
       }
     }
@@ -156,7 +156,7 @@ export function useDeliveryLocation(isOnDuty: boolean, enabled: boolean = true) 
         setTimeout(() => {
           if (AppState.currentState === 'active') {
             startTracking().catch((err) => {
-              console.warn('[DeliveryLocation] startTracking rejected (AppState recovery):', err);
+              console.warn('[DeliveryLocation] startTracking rejected (AppState recovery)', err instanceof Error ? err.name : 'UnknownError');
             });
           }
         }, 500);
@@ -166,7 +166,7 @@ export function useDeliveryLocation(isOnDuty: boolean, enabled: boolean = true) 
     if (enabled && isOnDuty && routeId) {
       // Only start if not already tracking the same route
       startTracking().catch((err) => {
-        console.warn('[DeliveryLocation] startTracking rejected (effect):', err);
+        console.warn('[DeliveryLocation] startTracking rejected (effect)', err instanceof Error ? err.name : 'UnknownError');
       });
     } else {
       stopTracking();

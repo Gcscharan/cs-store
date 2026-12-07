@@ -124,7 +124,7 @@ export function initializeOutboxDispatcher(params?: {
       });
       incCounter("outbox_dead_letter_total", 1);
       await OutboxEvent.updateOne(
-        { eventId: baseEvent.eventId },
+        { eventId: baseEvent.eventId, lockedBy: workerId },
         {
           $set: {
             status: "DEAD_LETTER",
@@ -178,7 +178,9 @@ export function initializeOutboxDispatcher(params?: {
       incCounter("outbox_dispatched_total", 1);
 
       await OutboxEvent.updateOne(
-        { eventId: baseEvent.eventId },
+        // A delivery callback may outlive its lease. Do not let a stale worker
+        // overwrite the state written by the worker that reclaimed the event.
+        { eventId: baseEvent.eventId, lockedBy: workerId },
         {
           $set: {
             status: "DISPATCHED",
@@ -221,7 +223,8 @@ export function initializeOutboxDispatcher(params?: {
       });
 
       await OutboxEvent.updateOne(
-        { eventId: baseEvent.eventId },
+        // Only the current lease owner may schedule a retry or terminal state.
+        { eventId: baseEvent.eventId, lockedBy: workerId },
         {
           $set: {
             status: isExhausted ? "FAILED" : "PENDING",

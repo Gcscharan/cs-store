@@ -115,8 +115,8 @@ const DeliveryProfilePage: React.FC = () => {
       }
 
       return null;
-    } catch (error) {
-      console.error("Token refresh failed:", error);
+    } catch {
+      console.error("Token refresh failed");
       // If refresh fails, logout the user
       dispatch(logout());
       navigate("/delivery/login");
@@ -143,9 +143,10 @@ const DeliveryProfilePage: React.FC = () => {
       },
     });
 
-    // If we get a 403, try to refresh the token and retry
-    if (response.status === 403) {
-      console.log("Received 403, attempting token refresh...");
+    // Refresh only expired/invalid credentials. A 403 is an authorization
+    // decision and retrying it with the same session cannot grant permission.
+    if (response.status === 401) {
+      console.log("Received 401, attempting token refresh...");
       const newToken = await handleTokenRefresh();
 
       if (newToken) {
@@ -165,37 +166,14 @@ const DeliveryProfilePage: React.FC = () => {
     return response;
   };
 
-  // Mock data for demonstration - replace with actual API call
-  const mockProfile: DeliveryProfile = {
-    id: "1",
-    name: "JOHN DOE",
-    email: "john.doe@example.com",
-    phone: "+91 98765 43210",
-    role: "delivery",
-    createdAt: "2024-01-15",
-    updatedAt: "2024-01-15",
-    city: "Mumbai",
-    zone: "Zone A",
-    orderCategory: "Food & Grocery",
-    rating: 4.8,
-    deId: "DE123456",
-  };
-
   useEffect(() => {
-    console.log("DeliveryProfilePage useEffect - user:", user);
-    console.log("DeliveryProfilePage useEffect - tokens:", tokens);
-
     if (!user || user.role !== "delivery") {
-      console.log(
-        "User not authenticated or not delivery role, redirecting to login"
-      );
       navigate("/delivery/login");
       return;
     }
 
     if (!tokens?.accessToken) {
-      console.log("No access token found, using mock data");
-      setProfile(mockProfile);
+      setError("Your session is unavailable. Please sign in again.");
       setIsLoading(false);
       return;
     }
@@ -210,23 +188,15 @@ const DeliveryProfilePage: React.FC = () => {
       setError(null);
 
       if (!tokens?.accessToken) {
-        console.log("No access token for profile fetch, using mock data");
-        setProfile(mockProfile);
+        setError("Your session is unavailable. Please sign in again.");
         return;
       }
-
-      console.log(
-        "Fetching profile with token:",
-        tokens.accessToken.substring(0, 20) + "..."
-      );
 
       const response = await makeAuthenticatedRequest("/api/delivery/profile", {
         headers: {
           "Content-Type": "application/json",
         },
       });
-
-      console.log("Profile response status:", response.status);
 
       if (!response.ok) {
         let errorMessage = `Server error: ${response.status}`;
@@ -240,10 +210,7 @@ const DeliveryProfilePage: React.FC = () => {
           console.warn("Could not parse error response:", parseError);
         }
 
-        console.error("Profile fetch failed:", errorMessage);
         setError(`Failed to load profile: ${errorMessage}`);
-        // Fallback to mock data
-        setProfile(mockProfile);
         return;
       }
 
@@ -255,12 +222,10 @@ const DeliveryProfilePage: React.FC = () => {
           contentType
         );
         setError("Invalid response format from server");
-        setProfile(mockProfile);
         return;
       }
 
       const data = await response.json();
-      console.log("Profile data:", data);
       setProfile(data);
       setIsUsingCachedData(false);
       setLastUpdated(new Date());
@@ -273,17 +238,11 @@ const DeliveryProfilePage: React.FC = () => {
         setPreferredLanguage(data.preferredLanguage);
       }
     } catch (err) {
-      console.error("Error fetching profile:", err);
       const errorMessage = err instanceof Error ? err.message : "Unknown error";
       setError(`Failed to load profile: ${errorMessage}`);
       
-      // Only use mock data if we have no cached data
-      if (!profile) {
-        setProfile(mockProfile);
-        setIsUsingCachedData(true);
-        setLastUpdated(new Date());
-      } else {
-        // We have cached data, indicate it's stale
+      if (profile) {
+        // Keep previously loaded server data and mark it stale.
         setIsUsingCachedData(true);
       }
     } finally {
@@ -298,11 +257,6 @@ const DeliveryProfilePage: React.FC = () => {
         return;
       }
 
-      console.log(
-        "Fetching selfie URL with token:",
-        tokens.accessToken.substring(0, 20) + "..."
-      );
-
       const response = await makeAuthenticatedRequest(
         "/api/delivery/selfie-url",
         {
@@ -311,8 +265,6 @@ const DeliveryProfilePage: React.FC = () => {
           },
         }
       );
-
-      console.log("Selfie URL response status:", response.status);
 
       if (!response.ok) {
         let errorMessage = `Server error: ${response.status}`;
@@ -329,7 +281,6 @@ const DeliveryProfilePage: React.FC = () => {
           );
         }
 
-        console.error(`Selfie URL fetch failed: ${errorMessage}`);
         return;
       }
 
@@ -344,10 +295,9 @@ const DeliveryProfilePage: React.FC = () => {
       }
 
       const data = await response.json();
-      console.log("Selfie URL data:", data);
       setSelfieUrl(data.selfieUrl);
-    } catch (err) {
-      console.error("Error fetching selfie URL:", err);
+    } catch {
+      console.error("Error fetching selfie URL");
     }
   };
 
@@ -458,7 +408,7 @@ const DeliveryProfilePage: React.FC = () => {
         zone: "",
       });
     } catch (err) {
-      console.error("Update error:", err);
+      console.error("Profile update failed");
       alert(err instanceof Error ? err.message : "Update failed");
     } finally {
       setIsUpdating(false);
@@ -541,8 +491,8 @@ const DeliveryProfilePage: React.FC = () => {
         } language updated to ${language}!`
       );
       closeLanguageModal();
-    } catch (error) {
-      console.error("Language update error:", error);
+    } catch (error: unknown) {
+      console.error("Language update failed");
       alert(
         `Failed to update language: ${
           error instanceof Error ? error.message : "Unknown error"
@@ -555,7 +505,7 @@ const DeliveryProfilePage: React.FC = () => {
 
   // Modal functions
   const openModal = () => {
-    setModalName(profile?.name || "JOHN DOE");
+    setModalName(profile?.name || "");
     setModalSelfiePreview(selfieUrl);
     setIsModalOpen(true);
   };
@@ -594,7 +544,7 @@ const DeliveryProfilePage: React.FC = () => {
   };
 
   const saveProfileChanges = async () => {
-    if (!tokens?.accessToken) {
+    if (!tokens?.accessToken || !profile) {
       alert("Please log in to update your profile");
       return;
     }
@@ -605,7 +555,6 @@ const DeliveryProfilePage: React.FC = () => {
     try {
       // Update name if changed
       if (modalName !== profile?.name) {
-        console.log("Updating profile name...");
         try {
           const response = await makeAuthenticatedRequest(
             "/api/delivery/profile",
@@ -637,9 +586,7 @@ const DeliveryProfilePage: React.FC = () => {
 
           // Update local profile state
           setProfile((prev) => (prev ? { ...prev, name: modalName } : null));
-          console.log("✅ Profile name updated successfully");
         } catch (error) {
-          console.error("❌ Failed to update profile name:", error);
           errors.push(
             `Name update failed: ${
               error instanceof Error ? error.message : "Unknown error"
@@ -656,8 +603,6 @@ const DeliveryProfilePage: React.FC = () => {
         const file = fileInput?.files?.[0];
 
         if (file) {
-          console.log("Uploading selfie file:", file.name, "Size:", file.size);
-
           // Validate file size (5MB limit)
           if (file.size > 5 * 1024 * 1024) {
             errors.push("Selfie file size must be less than 5MB");
@@ -666,7 +611,6 @@ const DeliveryProfilePage: React.FC = () => {
               const formData = new FormData();
               formData.append("selfie", file);
 
-              console.log("Sending selfie upload request...");
               const response = await makeAuthenticatedRequest(
                 "/api/delivery/update-selfie",
                 {
@@ -675,8 +619,6 @@ const DeliveryProfilePage: React.FC = () => {
                   body: formData,
                 }
               );
-
-              console.log("Selfie upload response status:", response.status);
 
               if (!response.ok) {
                 let errorMessage = `Server error: ${response.status}`;
@@ -694,10 +636,8 @@ const DeliveryProfilePage: React.FC = () => {
               }
 
               const data = await response.json();
-              console.log("✅ Selfie uploaded successfully:", data);
               setSelfieUrl(data.selfieUrl);
             } catch (error) {
-              console.error("❌ Failed to upload selfie:", error);
               errors.push(
                 `Selfie upload failed: ${
                   error instanceof Error ? error.message : "Unknown error"
@@ -720,8 +660,8 @@ const DeliveryProfilePage: React.FC = () => {
         // Multiple errors or name update failed
         alert(`Profile update failed:\n${errors.join("\n")}`);
       }
-    } catch (error) {
-      console.error("❌ Unexpected error updating profile:", error);
+    } catch (error: unknown) {
+      console.error("Unexpected error updating profile");
       alert(
         `Failed to update profile: ${
           error instanceof Error ? error.message : "Unknown error"
@@ -842,7 +782,7 @@ const DeliveryProfilePage: React.FC = () => {
             {/* Profile Photo */}
             <div
               className="w-16 h-16 bg-gradient-to-br from-orange-400 to-orange-600 rounded-full flex items-center justify-center flex-shrink-0 cursor-pointer hover:from-orange-500 hover:to-orange-700 transition-all duration-200"
-              onClick={openModal}
+              onClick={() => profile && openModal()}
             >
               {selfieUrl ? (
                 <img
@@ -863,14 +803,14 @@ const DeliveryProfilePage: React.FC = () => {
                 <span className="text-xs text-gray-600">Your ratings → </span>
                 <Star className="h-3 w-3 text-yellow-400 ml-1" />
                 <span className="text-xs font-medium text-gray-900 ml-1">
-                  {profile?.rating || "4.8"}
+                  {profile?.rating ?? "—"}
                 </span>
               </div>
               <h2 className="text-lg font-bold text-gray-900 mb-1">
-                {profile?.name || "JOHN DOE"}
+                {profile?.name || user?.name || "Delivery Partner"}
               </h2>
               <p className="text-xs text-gray-500">
-                DE ID: {profile?.deId || "DE123456"}
+                DE ID: {profile?.deId || "—"}
               </p>
             </div>
           </div>
@@ -945,15 +885,16 @@ const DeliveryProfilePage: React.FC = () => {
                     ) : (
                       <div className="flex items-center justify-between">
                         <p className="text-sm font-semibold text-gray-900">
-                          {profile?.phone || "+91 98765 43210"}
+                          {profile?.phone || "—"}
                         </p>
                         <button
                           onClick={() =>
                             handleEdit(
                               "phone",
-                              profile?.phone || "+91 98765 43210"
+                              profile?.phone || ""
                             )
                           }
+                          disabled={!profile}
                           className="text-gray-400 hover:text-gray-600"
                         >
                           <Edit3 className="h-3 w-3" />
@@ -1007,7 +948,7 @@ const DeliveryProfilePage: React.FC = () => {
                             ? new Date(profile.createdAt).toLocaleDateString(
                                 "en-GB"
                               )
-                            : "15/01/2024"}
+                            : "—"}
                         </p>
                         <button
                           onClick={() =>
@@ -1017,9 +958,10 @@ const DeliveryProfilePage: React.FC = () => {
                                 ? new Date(profile.createdAt)
                                     .toISOString()
                                     .split("T")[0]
-                                : "2024-01-15"
+                                : ""
                             )
                           }
+                          disabled={!profile}
                           className="text-gray-400 hover:text-gray-600"
                         >
                           <Edit3 className="h-3 w-3" />
@@ -1087,12 +1029,13 @@ const DeliveryProfilePage: React.FC = () => {
                     ) : (
                       <div className="flex items-center justify-between">
                         <p className="text-sm font-semibold text-gray-900">
-                          {profile?.city || "Mumbai"}
+                          {profile?.city || "—"}
                         </p>
                         <button
                           onClick={() =>
-                            handleEdit("city", profile?.city || "Mumbai")
+                            handleEdit("city", profile?.city || "")
                           }
+                          disabled={!profile}
                           className="text-gray-400 hover:text-gray-600"
                         >
                           <Edit3 className="h-3 w-3" />
@@ -1143,12 +1086,13 @@ const DeliveryProfilePage: React.FC = () => {
                     ) : (
                       <div className="flex items-center justify-between">
                         <p className="text-sm font-semibold text-gray-900">
-                          {profile?.zone || "Zone A"}
+                          {profile?.zone || "—"}
                         </p>
                         <button
                           onClick={() =>
-                            handleEdit("zone", profile?.zone || "Zone A")
+                            handleEdit("zone", profile?.zone || "")
                           }
+                          disabled={!profile}
                           className="text-gray-400 hover:text-gray-600"
                         >
                           <Edit3 className="h-3 w-3" />

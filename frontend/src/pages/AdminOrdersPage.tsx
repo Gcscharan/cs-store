@@ -84,12 +84,20 @@ interface Order {
   updatedAt: string;
 }
 
+interface OrdersPagination {
+  page: number;
+  limit: number;
+  total: number;
+  pages: number;
+}
+
 const AdminOrdersPage: React.FC = () => {
   const navigate = useNavigate();
   const { tokens, isAuthenticated, user, loading } = useSelector(
     (state: RootState) => state.auth
   );
   const [orders, setOrders] = useState<Order[]>([]);
+  const [pagination, setPagination] = useState<OrdersPagination>({ page: 1, limit: 50, total: 0, pages: 0 });
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -214,12 +222,14 @@ const AdminOrdersPage: React.FC = () => {
     enabled: isAuthenticated && user?.isAdmin,
   });
 
-  const fetchOrders = async () => {
+  const fetchOrders = async (requestedPage = pagination.page, requestedStatus = selectedStatus) => {
     try {
       setIsLoading(true);
       setError(null);
 
-      const response = await fetch(toApiUrl("/admin/orders"), {
+      const params = new URLSearchParams({ page: String(requestedPage), limit: String(pagination.limit) });
+      if (requestedStatus) params.set("status", requestedStatus);
+      const response = await fetch(toApiUrl(`/admin/orders?${params.toString()}`), {
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${tokens?.accessToken}`,
@@ -232,6 +242,14 @@ const AdminOrdersPage: React.FC = () => {
 
       const data = await response.json();
       setOrders(data.orders || []);
+      if (data.pagination && Number.isFinite(Number(data.pagination.page))) {
+        setPagination({
+          page: Number(data.pagination.page),
+          limit: Number(data.pagination.limit) || pagination.limit,
+          total: Number(data.pagination.total) || 0,
+          pages: Number(data.pagination.pages) || 0,
+        });
+      }
     } catch (err) {
       console.error("Error fetching orders:", err);
       setError("Failed to load orders. Please try again later.");
@@ -378,13 +396,7 @@ const AdminOrdersPage: React.FC = () => {
     return matchesSearch && matchesStatus;
   });
 
-  const statuses = [
-    ...new Set(
-      orders
-        .map((o) => canonicalizeOrderStatus(o.status || o.orderStatus || ""))
-        .filter(Boolean)
-    ),
-  ];
+  const statuses = ["CREATED", "PENDING_PAYMENT", "CONFIRMED", "PACKED", "ASSIGNED", "OUT_FOR_DELIVERY", "DELIVERED", "FAILED", "RETURNED", "CANCELLED"];
   const totalOrders = orders.length;
   const pendingOrders = orders.filter((o) => {
     const status = canonicalizeOrderStatus(o.status || o.orderStatus || "");
@@ -543,7 +555,7 @@ const AdminOrdersPage: React.FC = () => {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search orders..."
+                placeholder="Search this page..."
                 className="pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent w-full sm:w-64"
               />
             </div>
@@ -551,7 +563,11 @@ const AdminOrdersPage: React.FC = () => {
             {/* Status Filter */}
             <select
               value={selectedStatus}
-              onChange={(e) => setSelectedStatus(e.target.value)}
+              onChange={(e) => {
+                const nextStatus = e.target.value;
+                setSelectedStatus(nextStatus);
+                fetchOrders(1, nextStatus);
+              }}
               className="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
             >
               <option value="">All Statuses</option>
@@ -608,7 +624,7 @@ const AdminOrdersPage: React.FC = () => {
               </div>
               <div className="ml-4">
                 <p className="text-sm font-medium text-gray-500">
-                  Total Orders
+                  Orders on this page
                 </p>
                 <p className="text-2xl font-bold text-gray-900">
                   {totalOrders}
@@ -622,7 +638,7 @@ const AdminOrdersPage: React.FC = () => {
                 <Clock className="h-6 w-6 text-yellow-600" />
               </div>
               <div className="ml-4">
-                <p className="text-sm font-medium text-gray-500">Pending</p>
+                <p className="text-sm font-medium text-gray-500">Pending on this page</p>
                 <p className="text-2xl font-bold text-gray-900">
                   {pendingOrders}
                 </p>
@@ -635,7 +651,7 @@ const AdminOrdersPage: React.FC = () => {
                 <CheckCircle className="h-6 w-6 text-green-600" />
               </div>
               <div className="ml-4">
-                <p className="text-sm font-medium text-gray-500">Completed</p>
+                <p className="text-sm font-medium text-gray-500">Completed on this page</p>
                 <p className="text-2xl font-bold text-gray-900">
                   {completedOrders}
                 </p>
@@ -649,7 +665,7 @@ const AdminOrdersPage: React.FC = () => {
               </div>
               <div className="ml-4">
                 <p className="text-sm font-medium text-gray-500">
-                  Total Revenue
+                  Revenue on this page
                 </p>
                 <p className="text-2xl font-bold text-gray-900">
                   ₹{totalRevenue.toLocaleString()}
@@ -669,7 +685,7 @@ const AdminOrdersPage: React.FC = () => {
               <p className="text-gray-600 mb-4">{error}</p>
               <div className="space-x-3">
                 <button
-                  onClick={fetchOrders}
+                  onClick={() => { void fetchOrders(); }}
                   className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700"
                 >
                   Try Again
@@ -891,6 +907,33 @@ const AdminOrdersPage: React.FC = () => {
                 </tbody>
               </table>
             </div>
+          )}
+          {!error && pagination.pages > 1 && (
+            <nav className="flex items-center justify-between border-t border-gray-200 px-4 py-3" aria-label="Order pages">
+              <p className="text-sm text-gray-600">
+                {(pagination.page - 1) * pagination.limit + 1}–{Math.min(pagination.page * pagination.limit, pagination.total)} of {pagination.total}
+                {selectedStatus ? ` ${selectedStatus.toLowerCase().replace(/_/g, " ")}` : " orders"}
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => fetchOrders(pagination.page - 1)}
+                  disabled={isLoading || pagination.page <= 1}
+                  className="rounded border border-gray-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Previous
+                </button>
+                <span className="self-center text-sm text-gray-600">Page {pagination.page} of {pagination.pages}</span>
+                <button
+                  type="button"
+                  onClick={() => fetchOrders(pagination.page + 1)}
+                  disabled={isLoading || pagination.page >= pagination.pages}
+                  className="rounded border border-gray-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Next
+                </button>
+              </div>
+            </nav>
           )}
         </div>
 

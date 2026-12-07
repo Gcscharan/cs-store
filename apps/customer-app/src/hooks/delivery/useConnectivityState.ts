@@ -37,7 +37,9 @@ export const useConnectivityState = (): ConnectivityState => {
 
   useEffect(() => {
     // Detect transition from offline to online (reconnection)
-    if (!prevOnline.current && isOnline) {
+    const wasOnline = prevOnline.current;
+    prevOnline.current = isOnline;
+    if (!wasOnline && isOnline) {
       setReconnectedAt(Date.now());
       // Auto-hide "Reconnected" banner after 3 seconds
       const timer = setTimeout(() => {
@@ -45,7 +47,7 @@ export const useConnectivityState = (): ConnectivityState => {
       }, 3000);
       return () => clearTimeout(timer);
     }
-    prevOnline.current = isOnline;
+    if (!isOnline) setReconnectedAt(null);
   }, [isOnline]);
 
   // State precedence: reconnected > offline > replaying > syncing > online

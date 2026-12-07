@@ -64,10 +64,10 @@ export const uploadToCloudinary = async (
       thumb: result.thumb,
     });
   } catch (error) {
-    logger.error("Cloudinary upload error:", error);
-    res.status(500).json({ 
-      error: "Failed to upload image to Cloudinary",
-      details: error instanceof Error ? error.message : "Unknown error"
+    const safeError = error as { name?: unknown };
+    logger.error("Cloudinary upload failed", {
+      errorName: typeof safeError?.name === "string" ? safeError.name : "Error",
     });
+    res.status(502).json({ error: "Failed to upload image" });
   }
 };

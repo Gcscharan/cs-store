@@ -136,6 +136,7 @@ export class RazorpayAdapter implements PaymentGatewayAdapter {
     if (event === "payment.captured") {
       const payment = body?.payload?.payment?.entity;
       const paymentId = String(payment?.id || "");
+      const deliveryEventId = String(body?.id || paymentId || "unknown");
       const gatewayOrderId = String(payment?.order_id || "");
       const amountPaise = Number(payment?.amount || 0);
       const currency = String(payment?.currency || "INR");
@@ -146,8 +147,9 @@ export class RazorpayAdapter implements PaymentGatewayAdapter {
       return {
         gateway: this.gateway,
         type: "PAYMENT_CAPTURED",
-        gatewayEventId: paymentId || gatewayOrderId || "unknown",
+        gatewayEventId: deliveryEventId,
         gatewayOrderId: gatewayOrderId || undefined,
+        gatewayPaymentId: paymentId || undefined,
         amount: Number.isFinite(amountPaise) ? amountPaise / 100 : undefined,
         currency,
         occurredAt,
@@ -159,12 +161,14 @@ export class RazorpayAdapter implements PaymentGatewayAdapter {
       const payment = body?.payload?.payment?.entity;
       const paymentId = String(payment?.id || "");
       const gatewayOrderId = String(payment?.order_id || "");
+      const deliveryEventId = String(body?.id || paymentId || "unknown");
 
       return {
         gateway: this.gateway,
         type: "PAYMENT_FAILED",
-        gatewayEventId: paymentId || gatewayOrderId || "unknown",
+        gatewayEventId: deliveryEventId,
         gatewayOrderId: gatewayOrderId || undefined,
+        gatewayPaymentId: paymentId || undefined,
         rawEvent: body,
       };
     }
@@ -185,7 +189,7 @@ export class RazorpayAdapter implements PaymentGatewayAdapter {
       return {
         gateway: this.gateway,
         type: "REFUND_PROCESSED",
-        gatewayEventId: refundId || paymentId || "unknown",
+        gatewayEventId: String(body?.id || refundId || paymentId || "unknown"),
         gatewayPaymentId: paymentId || undefined,
         gatewayRefundId: refundId || undefined,
         refundRequestId: refundRequestId || undefined,

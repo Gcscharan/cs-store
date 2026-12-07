@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { useSelector, useDispatch } from "react-redux";
 import { RootState } from "../store";
 import { motion } from "framer-motion";
@@ -17,15 +17,9 @@ import toast from "react-hot-toast";
 import { logout } from "../store/slices/authSlice";
 import { useCurrency } from "../contexts/CurrencyContext";
 import { useLanguage } from "../contexts/LanguageContext";
-import SkeletonLoader from "../components/SkeletonLoader";
 
 // RTK Query — Notification Preferences + Profile
-import {
-  useGetNotificationPreferencesQuery,
-  useUpdateNotificationPreferencesMutation,
-  useGetProfileQuery,
-  useDeleteAccountMutation,
-} from "../store/api";
+import { useGetProfileQuery, useDeleteAccountMutation } from "../store/api";
 
 const SettingsPage: React.FC = () => {
   const dispatch = useDispatch();
@@ -42,52 +36,10 @@ const SettingsPage: React.FC = () => {
     skip: !isAuthenticated,
   });
 
-  // RTK Query (Notification Preferences)
-  const {
-    data: prefs,
-    isLoading: loadingPrefs,
-    refetch: _refetchPrefs,
-  } = useGetNotificationPreferencesQuery(undefined, {
-    skip: !isAuthenticated,
-  });
-
-  const [updatePreferences] = useUpdateNotificationPreferencesMutation();
   const [deleteAccount, { isLoading: isDeleting }] = useDeleteAccountMutation();
   
   const { currency, setCurrency } = useCurrency();
   const { language, setLanguage, t } = useLanguage();
-
-  const [notifications, setNotifications] = useState({
-    orderUpdates: true,
-    promotions: false,
-    newsletter: true,
-    sms: true,
-  });
-
-  useEffect(() => {
-    if (prefs) {
-      setNotifications({
-        orderUpdates: prefs.orderUpdates ?? true,
-        promotions: prefs.promotions ?? false,
-        newsletter: prefs.newsletter ?? true,
-        sms: prefs.sms ?? true,
-      });
-    }
-  }, [prefs]);
-
-  const handleNotificationToggle = async (key: keyof typeof notifications) => {
-    const newNotifications = { ...notifications, [key]: !notifications[key] };
-    setNotifications(newNotifications);
-    
-    try {
-      await updatePreferences(newNotifications).unwrap();
-      toast.success(t("settings.preferencesUpdated"));
-    } catch (err: any) {
-      toast.error(err?.data?.message || t("settings.updateFailed"));
-      // Revert on error
-      setNotifications(notifications);
-    }
-  };
 
   // LOGOUT HANDLER
   const handleLogout = () => {
@@ -128,34 +80,6 @@ const SettingsPage: React.FC = () => {
       toast.error(err?.data?.message || t("settings.deleteFailed"));
     }
   };
-
-  // Show skeleton loaders while loading initial data
-  if (loadingPrefs) {
-    return (
-      <div className="min-h-screen bg-gray-50 py-8 px-4">
-        <div className="max-w-4xl mx-auto">
-          <h1 className="text-3xl font-bold text-gray-900 mb-8">{t("settings.title")}</h1>
-          <div className="space-y-6">
-            <div className="bg-white rounded-xl shadow-sm border p-6">
-              <SkeletonLoader variant="text" width="40%" />
-              <div className="space-y-4 mt-4">
-                <SkeletonLoader variant="rectangular" height={60} />
-                <SkeletonLoader variant="rectangular" height={60} />
-                <SkeletonLoader variant="rectangular" height={60} />
-              </div>
-            </div>
-            <div className="bg-white rounded-xl shadow-sm border p-6">
-              <SkeletonLoader variant="text" width="40%" />
-              <div className="space-y-4 mt-4">
-                <SkeletonLoader variant="rectangular" height={50} />
-                <SkeletonLoader variant="rectangular" height={50} />
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   // AUTH GUARD
   if (!isAuthenticated) {
@@ -212,57 +136,16 @@ const SettingsPage: React.FC = () => {
             <h2 className="text-lg font-semibold">{t("settings.notifications")}</h2>
           </div>
 
-          {loadingPrefs ? (
-            <p className="text-sm text-gray-500">{t("settings.loadingPrefs")}</p>
-          ) : (
-            <div className="space-y-4">
-              {[
-                {
-                  key: "orderUpdates",
-                  label: t("settings.orderUpdates"),
-                  desc: t("settings.orderUpdatesDesc"),
-                },
-                {
-                  key: "promotions",
-                  label: t("settings.promotions"),
-                  desc: t("settings.promotionsDesc"),
-                },
-                {
-                  key: "newsletter",
-                  label: t("settings.newsletter"),
-                  desc: t("settings.newsletterDesc"),
-                },
-                {
-                  key: "sms",
-                  label: t("settings.sms"),
-                  desc: t("settings.smsDesc"),
-                },
-              ].map((item) => (
-                <div
-                  key={item.key}
-                  className="flex items-center justify-between py-3 border-b last:border-b-0"
-                >
-                  <div>
-                    <h4 className="font-medium">{item.label}</h4>
-                    <p className="text-sm text-gray-500">{item.desc}</p>
-                  </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={notifications[item.key as keyof typeof notifications]}
-                      onChange={() =>
-                        handleNotificationToggle(
-                          item.key as keyof typeof notifications
-                        )
-                      }
-                      className="sr-only peer"
-                    />
-                    <div className="w-11 h-6 bg-gray-200 rounded-full peer-checked:bg-blue-600 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:h-5 after:w-5 after:rounded-full after:transition-all peer-checked:after:translate-x-full" />
-                  </label>
-                </div>
-              ))}
-            </div>
-          )}
+          <p className="text-sm text-gray-600 mb-4">
+            Manage notification channels and categories in one place.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate("/notification-preferences")}
+            className="text-blue-700 hover:text-blue-800 font-medium"
+          >
+            {t("nav.notificationPreferences")}
+          </button>
         </div>
 
         {/* APPEARANCE */}

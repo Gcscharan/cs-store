@@ -10,6 +10,7 @@
 
 import mongoose from "mongoose";
 import { User } from "../../../src/models/User";
+import { removeDeviceToken } from "../../../src/postgres/userDeviceTokens";
 import {
   sendPush,
   flushBatch,
@@ -23,6 +24,15 @@ import {
 jest.mock("node-fetch", () => jest.fn());
 import fetch from "node-fetch";
 const mockFetch = fetch as unknown as jest.Mock;
+
+// The repository's production token store is PostgreSQL. Keep this Mongo
+// integration focused on legacy User field lookup/cleanup and mock that store.
+jest.mock("../../../src/postgres/userDeviceTokens", () => ({
+  registerDeviceToken: jest.fn().mockResolvedValue(undefined),
+  readDeviceTokens: jest.fn().mockResolvedValue([]),
+  removeDeviceToken: jest.fn().mockResolvedValue(undefined),
+  removeUserDeviceTokens: jest.fn().mockResolvedValue(undefined),
+}));
 
 describe("PushGateway Integration", () => {
   beforeEach(async () => {
@@ -187,6 +197,7 @@ describe("PushGateway Integration", () => {
       // Verify the token was removed from the database
       const updatedUser = await User.findById(user._id).select("expoPushToken").lean();
       expect(updatedUser?.expoPushToken).toBeUndefined();
+      expect(removeDeviceToken).toHaveBeenCalledWith("ExponentPushToken[invalid-token]");
     });
 
     it("should not remove token for non-DeviceNotRegistered errors", async () => {

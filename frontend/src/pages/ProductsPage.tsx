@@ -12,6 +12,8 @@ import { useLanguage } from "../contexts/LanguageContext";
 const ProductsPage: React.FC = () => {
   const { t } = useLanguage();
   const [sortBy, setSortBy] = useState<SortOption>("newest");
+  const [page, setPage] = useState(1);
+  const pageSize = 12;
   const [filters, setFilters] = useState({
     category: "",
     minPrice: "",
@@ -22,20 +24,46 @@ const ProductsPage: React.FC = () => {
   });
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
 
-  const { data: productsData, error, isLoading, refetch } = useGetProductsQuery({
+  const { data: productsData, error, isLoading, isFetching, refetch } = useGetProductsQuery({
   search: filters.search || "",
   category: filters.category || "",
   sortBy: filters.sortBy || "createdAt",
+  sortOrder: filters.sortOrder || "desc",
   minPrice: filters.minPrice || "",
   maxPrice: filters.maxPrice || "",
-  page: 1,
-  limit: 100,
+  page,
+  limit: pageSize,
 });
 
   const products = productsData?.products || [];
+  const totalProducts = productsData?.total ?? products.length;
+  const totalPages = Math.max(1, productsData?.pagination?.pages ?? productsData?.totalPages ?? 1);
 
   const handleFiltersChange = (newFilters: any) => {
+    setPage(1);
+    if (newFilters.sortBy !== filters.sortBy || newFilters.sortOrder !== filters.sortOrder) {
+      const mapped: SortOption = newFilters.sortBy === "price"
+        ? newFilters.sortOrder === "asc" ? "price_low_high" : "price_high_low"
+        : newFilters.sortBy === "-price" ? "price_high_low"
+        : newFilters.sortBy === "name" ? "name_asc"
+        : newFilters.sortBy === "-name" ? "name_desc"
+        : "newest";
+      setSortBy(mapped);
+    }
     setFilters(newFilters);
+  };
+
+  const handleSortChange = (nextSort: SortOption) => {
+    setSortBy(nextSort);
+    setPage(1);
+    const [field, direction] = nextSort === "price_low_high" ? ["price", "asc"]
+      : nextSort === "price_high_low" ? ["price", "desc"]
+      : nextSort === "popularity" || nextSort === "best_selling" ? ["sales", "desc"]
+      : nextSort === "name_asc" ? ["name", "asc"]
+      : nextSort === "name_desc" ? ["name", "desc"]
+      : nextSort === "rating" ? ["rating", "desc"]
+      : ["createdAt", "desc"];
+    setFilters((current) => ({ ...current, sortBy: field, sortOrder: direction }));
   };
 
   if (error) {
@@ -83,13 +111,13 @@ const ProductsPage: React.FC = () => {
           <div className="mb-4 sm:mb-0">
             {/* div (not p) so the loading SkeletonBox <div> is valid HTML nesting */}
             <div className="text-sm text-gray-600">
-              {isLoading ? <SkeletonBox height={14} width={140} /> : t("products.productsFound", { count: products.length })}
+              {isLoading ? <SkeletonBox height={14} width={140} /> : t("products.productsFound", { count: totalProducts })}
             </div>
           </div>
           <div className="flex items-center space-x-4">
             <SortingDropdown
               currentSort={sortBy}
-              onSortChange={setSortBy}
+              onSortChange={handleSortChange}
             />
             <div className="flex border border-gray-300 rounded-lg">
               <button
@@ -155,6 +183,8 @@ const ProductsPage: React.FC = () => {
               filters.maxPrice) && (
               <button
                 onClick={() => {
+                  setPage(1);
+                  setSortBy("newest");
                   setFilters({
                     category: "",
                     minPrice: "",
@@ -191,6 +221,17 @@ const ProductsPage: React.FC = () => {
               ))}
             </motion.div>
           )
+        )}
+        {!isLoading && totalPages > 1 && (
+          <nav className="mt-8 flex items-center justify-center gap-4" aria-label="Product pages">
+            <button type="button" onClick={() => setPage((current) => Math.max(1, current - 1))} disabled={page <= 1 || isFetching} className="rounded border px-4 py-2 disabled:opacity-50">
+              Previous
+            </button>
+            <span aria-live="polite">Page {page} of {totalPages}</span>
+            <button type="button" onClick={() => setPage((current) => Math.min(totalPages, current + 1))} disabled={page >= totalPages || isFetching} className="rounded border px-4 py-2 disabled:opacity-50">
+              Next
+            </button>
+          </nav>
         )}
       </div>
     </div>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -26,8 +26,6 @@ import {
   useRecordDeliveryAttemptMutation,
   useCreateCodCollectionMutation,
   useToggleStatusMutation,
-  // P0 FIX #1: Removed useEscalateOrderMutation - replaced with recordDeliveryAttempt
-  // useEscalateOrderMutation,
 } from '../../api/deliveryApi';
 import { registerActionHandler } from '../../hooks/delivery/useActionQueue';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -45,8 +43,6 @@ import { ActiveOrderCard } from '../../components/delivery/StateCard/ActiveOrder
 import { ConnectionBanner } from '../../components/delivery/ConnectionBanner/ConnectionBanner';
 import { GlobalConnectivityBanner } from '../../components/delivery/GlobalConnectivityBanner/GlobalConnectivityBanner';
 import { DELIVERY_COLORS, DELIVERY_SPACING, DELIVERY_TYPOGRAPHY } from '../../constants/deliveryTheme';
-import { DELIVERY_CONFIG } from '../../constants/deliveryConfig';
-import { useAttemptTracker } from '../../hooks/delivery/useAttemptTracker';
 import { FailureReasonKey } from '../../components/delivery/StateCard/ActiveOrderCard';
 
 const DeliveryHomeTab: React.FC = () => {
@@ -152,8 +148,6 @@ const DeliveryHomeTab: React.FC = () => {
               await Promise.all(
                 DELIVERY_RESET_KEYS.map(key => AsyncStorage.removeItem(key))
               );
-              // Clear in-memory escalated orders set
-              setEscalatedOrderIds(new Set());
               // Refetch orders from server
               await refetch();
               Alert.alert('Recovery Complete', 'Recovery complete — you can continue.');
@@ -181,84 +175,10 @@ const DeliveryHomeTab: React.FC = () => {
     driverLocation,
   } = useRouteArrangement(activeOrders);
 
-  // Attempt tracker for multi-attempt failure flow
-  const {
-    getAttemptState,
-    incrementAttempt,
-    removeAttempt,
-    cleanup,
-    isRetryLocked,
-    getRemainingSeconds,
-    mergeServerAttempt,
-  } = useAttemptTracker();
-
-  // ── Stale state protection: escalated order IDs (Requirement 5.7) ─────────
-  // Once an order is escalated and removed, it must never be re-added from stale
-  // server state. We persist a set of escalated order IDs in AsyncStorage and
-  // clear entries older than 24 hours to prevent unbounded growth.
-  const ESCALATED_ORDERS_KEY = '@delivery_escalated_orders';
-  const ESCALATED_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
-
-  const [escalatedOrderIds, setEscalatedOrderIds] = useState<Set<string>>(new Set());
-
-  // Load escalated order IDs from AsyncStorage on mount
-  useEffect(() => {
-    (async () => {
-      try {
-        const raw = await AsyncStorage.getItem(ESCALATED_ORDERS_KEY);
-        if (!raw) return;
-        const stored: Record<string, number> = JSON.parse(raw); // { orderId: escalatedAt }
-        const now = Date.now();
-        // Filter out entries older than 24 hours
-        const fresh: Record<string, number> = {};
-        for (const [id, ts] of Object.entries(stored)) {
-          if (now - ts < ESCALATED_TTL_MS) {
-            fresh[id] = ts;
-          }
-        }
-        setEscalatedOrderIds(new Set(Object.keys(fresh)));
-        // Persist cleaned-up set
-        await AsyncStorage.setItem(ESCALATED_ORDERS_KEY, JSON.stringify(fresh));
-      } catch {
-        // Safe default — empty set
-      }
-    })();
-  }, []);
-
-  /** Mark an order as escalated (terminal state). */
-  const markOrderEscalated = async (orderId: string) => {
-    setEscalatedOrderIds(prev => new Set([...prev, orderId]));
-    try {
-      const raw = await AsyncStorage.getItem(ESCALATED_ORDERS_KEY);
-      const stored: Record<string, number> = raw ? JSON.parse(raw) : {};
-      stored[orderId] = Date.now();
-      await AsyncStorage.setItem(ESCALATED_ORDERS_KEY, JSON.stringify(stored));
-    } catch {
-      // Non-critical — in-memory set still protects against re-addition
-    }
-  };
-
-  // Filter active orders to exclude any that have been escalated (Requirement 5.7)
-  const filteredActiveOrders = activeOrders.filter(o => !escalatedOrderIds.has(o._id));
-
-  // Cleanup stale attempt entries when active orders change (Requirements: 8.1, 8.4)
-  useEffect(() => {
-    const activeOrderIds = filteredActiveOrders.map(o => o._id);
-    cleanup(activeOrderIds);
-  }, [filteredActiveOrders, cleanup]);
-
-  // ⚠️5 — Sync server attempt counts on every fetch/socket update.
-  // Guard: only call mergeServerAttempt when server count exceeds local count
-  // to avoid unnecessary AsyncStorage writes on large order lists.
-  useEffect(() => {
-    activeOrders.forEach(order => {
-      const serverCount = (order as any).deliveryAttempts;
-      if (typeof serverCount === 'number' && serverCount > 0) {
-        // mergeServerAttempt internally checks serverCount > localCount before writing
-        mergeServerAttempt(order._id, serverCount);
-      }
-    });
-  }, [activeOrders, mergeServerAttempt]);
+  // The backend treats a failed delivery attempt as terminal FAILED state.
+  // Keep order visibility and failure status sourced from the server instead
+  // of maintaining a client-only retry/escalation counter.
+  const filteredActiveOrders = activeOrders;
 
   // Mutations
   const [toggleStatus] = useToggleStatusMutation();
@@ -298,8 +218,7 @@ const DeliveryHomeTab: React.FC = () => {
     registerActionHandler('verifyOtp', (_args, key) => async (id: string, otp: string) => {
       await verifyDeliveryOtp({ orderId: id, otp, idempotencyKey: key }).unwrap();
     });
-    registerActionHandler('escalate', (_args, key) => async (id: string, reason: string, notes?: string) => {
-      // P0 FIX #1: Replace escalate with recordDeliveryAttempt FAILED
+    registerActionHandler('recordFailure', (_args, key) => async (id: string, reason: string, notes?: string) => {
       await recordDeliveryAttempt({ 
         orderId: id, 
         status: 'FAILED', 
@@ -437,14 +356,10 @@ const DeliveryHomeTab: React.FC = () => {
 
   const { guarded: handleStartDelivery } = useActionGuard(async (orderId: string) => {
     if (!acquireOrderLock(orderId, 'startDelivery')) return;
-    console.log('[START_DELIVERY_HANDLER] Called with orderId:', orderId);
     const idempotencyKey = `startDelivery:${orderId}:${Date.now()}`;
-    console.log('[START_DELIVERY_HANDLER] Idempotency key:', idempotencyKey);
     
     try {
-      console.log('[START_DELIVERY_HANDLER] Calling startDelivery mutation...');
       const result = await startDelivery({ orderId, idempotencyKey }).unwrap();
-      console.log('[START_DELIVERY_HANDLER] Mutation success:', result);
       
       if (result?.order) {
         dispatch(deliveryApi.util.updateQueryData('getDeliveryOrders', undefined, (draft) => {
@@ -465,12 +380,10 @@ const DeliveryHomeTab: React.FC = () => {
       }
       Alert.alert('Success', 'Delivery started!');
     } catch (error: any) {
-      console.error('[START_DELIVERY_HANDLER] Error:', error);
-      console.error('[START_DELIVERY_HANDLER] Error status:', error?.status);
-      console.error('[START_DELIVERY_HANDLER] Error data:', error?.data);
+      console.warn('[START_DELIVERY_HANDLER] Delivery action failed', { status: error?.status ?? 'network' });
       
       if (!error?.status) {
-        console.log('[START_DELIVERY_HANDLER] No status - queuing for offline retry');
+        console.log('[START_DELIVERY_HANDLER] Network unavailable; queuing for offline retry');
         enqueue({ id: `${orderId}-startDelivery-${Date.now()}`, action: 'startDelivery', orderId, targetStatus: 'in_transit', args: [orderId], fn: async (id: string) => { await startDelivery({ orderId: id, idempotencyKey }).unwrap(); }, idempotencyKey, enqueuedAt: Date.now() });
       } else {
         Alert.alert('Error', error?.data?.error || 'Failed to start delivery');
@@ -562,7 +475,6 @@ const DeliveryHomeTab: React.FC = () => {
       setOtpInputs(prev => ({ ...prev, [orderId]: '' }));
       setDeliveryAttempted(prev => ({ ...prev, [orderId]: false }));
       // Cleanup attempt state on successful delivery (Requirement 8.2)
-      await removeAttempt(orderId);
     } catch (error: any) {
       if (!error?.status) {
         enqueue({ id: `${orderId}-verifyOtp-${Date.now()}`, action: 'verifyOtp', orderId, targetStatus: 'delivered', args: [orderId, otp], fn: async (id: string, o: string) => { await verifyDeliveryOtp({ orderId: id, otp: o, idempotencyKey }).unwrap(); }, idempotencyKey, enqueuedAt: Date.now() });
@@ -612,68 +524,15 @@ const DeliveryHomeTab: React.FC = () => {
     }
   };
   const { guarded: handleFailDelivery } = useActionGuard(async (orderId: string, reason: FailureReasonKey, notes?: string) => {
-    // Guard against double-tap / rapid re-submission (Edge case 1)
+    // Prevent duplicate submissions while the server performs the terminal
+    // IN_TRANSIT/OUT_FOR_DELIVERY -> FAILED transition.
     if (failInProgressRef.current[orderId]) return;
     failInProgressRef.current[orderId] = true;
-    if (!acquireOrderLock(orderId, 'escalate')) {
+    if (!acquireOrderLock(orderId, 'recordFailure')) {
       failInProgressRef.current[orderId] = false;
       return;
     }
     try {
-    // 1. Read current attempt count WITHOUT incrementing — decide path first
-    const currentState = getAttemptState(orderId);
-    const currentCount = currentState?.attemptCount ?? 0;
-
-    // 2. Check if this failure will reach max attempts
-    if (currentCount + 1 >= DELIVERY_CONFIG.MAX_DELIVERY_ATTEMPTS) {
-      // Escalation path — stable idempotency key generated once here
-      const escalateKey = `escalate:${orderId}:${currentCount + 1}`;
-      try {
-        // P0 FIX #1: Replace escalate with recordDeliveryAttempt FAILED
-        await recordDeliveryAttempt({ 
-          orderId, 
-          status: 'FAILED', 
-          failureReason: reason, 
-          failureNotes: notes 
-        }).unwrap();
-        // Only remove + mark escalated AFTER backend confirms (Fix #3)
-        await removeAttempt(orderId);
-        await markOrderEscalated(orderId);
-        Alert.alert('Order Failed', 'Order has been marked as failed');
-      } catch (error: any) {
-        if (!error?.status) {
-          // Network error — enqueue for offline replay with stable idempotency key
-          // DO NOT remove attempt count or mark escalated — order stays visible (Fix #3)
-          enqueue({
-            id: `${orderId}-escalate-${currentCount + 1}`,
-            action: 'escalate',
-            orderId,
-            targetStatus: 'escalated',
-            args: [orderId, reason, notes],
-            fn: async (id: string, r: string, n?: string) => {
-              // P0 FIX #1: Replace escalate with recordDeliveryAttempt FAILED
-              await recordDeliveryAttempt({ 
-                orderId: id, 
-                status: 'FAILED', 
-                failureReason: r, 
-                failureNotes: n 
-              }).unwrap();
-            },
-            idempotencyKey: escalateKey,
-            enqueuedAt: Date.now(),
-          });
-          Alert.alert(
-            'No Network',
-            'Escalation queued — order stays active until confirmed when you reconnect.'
-          );
-        } else {
-          // Server error — show error and keep order
-          Alert.alert('Escalation Failed', error?.data?.error || 'Failed to escalate order');
-          return; // Don't remove order
-        }
-      }
-    } else {
-      // Retry path — call API first, increment only on success (Fix #2 + #7)
       try {
         await recordDeliveryAttempt({
           orderId,
@@ -681,19 +540,38 @@ const DeliveryHomeTab: React.FC = () => {
           failureReason: reason,
           failureNotes: notes || undefined,
         }).unwrap();
-        // Increment ONLY after API succeeds — prevents phantom attempts on failure
-        await incrementAttempt(orderId);
-        const remaining = DELIVERY_CONFIG.MAX_DELIVERY_ATTEMPTS - (currentCount + 1);
-        const minutes = Math.floor(DELIVERY_CONFIG.RETRY_BACKOFF_SECONDS / 60);
         Alert.alert(
-          'Attempt Recorded',
-          `Retry available in ${minutes} minutes. ${remaining} attempt(s) remaining.`
+          'Delivery Failed',
+          'The failed delivery attempt was recorded. The order is now marked as failed.'
         );
       } catch (error: any) {
-        // API failed — do NOT increment attempt count
-        Alert.alert('Error', error?.data?.error || 'Failed to record attempt');
+        if (!error?.status) {
+          const failureKey = `delivery-failure:${orderId}`;
+          enqueue({
+            id: `${orderId}-delivery-failure`,
+            action: 'recordFailure',
+            orderId,
+            targetStatus: 'failed',
+            args: [orderId, reason, notes],
+            fn: async (id: string, failureReason: string, failureNotes?: string) => {
+              await recordDeliveryAttempt({
+                orderId: id,
+                status: 'FAILED',
+                failureReason,
+                failureNotes,
+              }).unwrap();
+            },
+            idempotencyKey: failureKey,
+            enqueuedAt: Date.now(),
+          });
+          Alert.alert(
+            'No Network',
+            'The failure report is queued. The order stays active until the server confirms it after reconnection.'
+          );
+        } else {
+          Alert.alert('Could Not Record Failure', error?.data?.error || 'Failed to record the delivery failure');
+        }
       }
-    }
     } finally {
       // Always release both guards
       failInProgressRef.current[orderId] = false;
@@ -785,10 +663,6 @@ const DeliveryHomeTab: React.FC = () => {
             isOrderCurrent={isOrderCurrent}
             sortedOrderIds={sortedOrderIds}
             driverLocation={driverLocation}
-            // Attempt tracker props
-            getAttemptState={getAttemptState}
-            isOrderRetryLocked={isRetryLocked}
-            getOrderRemainingSeconds={getRemainingSeconds}
           />
         )}
 

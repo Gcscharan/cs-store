@@ -1,26 +1,33 @@
 import { Router } from "express";
 import multer from "multer";
 import { uploadToCloudinary } from "../controllers/uploadController";
-import { authenticateToken } from "../../../middleware/auth";
-import { v2 as cloudinary } from "cloudinary";
+import { authenticateToken, requireRole } from "../../../middleware/auth";
 import { validateAndProcessProductImage, PRODUCT_IMAGE_STANDARDS } from "../../../utils/productImageValidation";
 import { logger } from "../../../utils/logger";
+import { MediaImageService } from "../../media/services/MediaImageService";
+import { MediaVideoService } from "../../media/services/MediaVideoService";
+import { isProductAssetPublicId } from "../../media/providers/CloudinaryProvider";
+import { ProductMediaInUseError } from "../../media/services/productMediaOwnership";
+import { isAcceptedProductVideoUpload, PRODUCT_VIDEO_MAX_UPLOAD_BYTES } from "../../media/services/productVideoUploadPolicy";
 
 const router = Router();
 
-// Multer limit: 10 MB raw — server-side validator enforces the real 500 KB limit
-// after reading dimensions. We allow a generous raw limit so Sharp can inspect
-// the file before rejecting it with a meaningful error message.
-const upload = multer({
+const imageUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 },
+  limits: { fileSize: PRODUCT_IMAGE_STANDARDS.MAX_FILE_SIZE_BYTES },
 });
+const videoUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: PRODUCT_VIDEO_MAX_UPLOAD_BYTES, files: 1 },
+});
+const requireAdmin = requireRole(["admin"]);
 
 // FIX: Multer must process multipart/form-data before controller
 router.post(
   "/cloudinary",
   authenticateToken,
-  upload.single("image") as any,
+  requireAdmin,
+  imageUpload.single("image") as any,
   uploadToCloudinary
 );
 
@@ -28,7 +35,8 @@ router.post(
 router.post(
   "/images",
   authenticateToken,
-  upload.array("images", 10) as any,
+  requireAdmin,
+  imageUpload.array("images", 10) as any,
   async (req: any, res: any) => {
     try {
       const files = req.files as Express.Multer.File[];
@@ -66,34 +74,24 @@ router.post(
       }
 
       // ── Upload processed (possibly resized) buffers to Cloudinary ────────
-      const uploaded = await Promise.all(
-        validationResults.map((result, i) =>
-          new Promise<{ url: string; publicId: string; width: number; height: number }>(
-            (resolve, reject) => {
-              const stream = cloudinary.uploader.upload_stream(
-                { folder: "products", resource_type: "image" },
-                (err, cloudResult) => {
-                  if (err || !cloudResult) return reject(err);
-                  resolve({
-                    url: cloudResult.secure_url,
-                    publicId: cloudResult.public_id,
-                    width: result.width ?? cloudResult.width,
-                    height: result.height ?? cloudResult.height,
-                  });
-                },
-              );
-              stream.end(result.processedBuffer ?? files[i].buffer);
-            },
-          ),
-        ),
+      const media = new MediaImageService();
+      const uploadedImages = await media.uploadBuffersWithVariants(
+        validationResults.map((result, i) => result.processedBuffer ?? files[i].buffer),
+        { folder: "products" },
       );
+      const uploaded = uploadedImages.map((image, i) => ({
+        url: image.variants.original,
+        publicId: image.publicId,
+        width: image.metadata?.width ?? validationResults[i].width ?? 0,
+        height: image.metadata?.height ?? validationResults[i].height ?? 0,
+      }));
 
       // Log compression savings
       validationResults.forEach((result, i) => {
         const originalKb = Math.round(files[i].buffer.length / 1024);
         const finalKb = Math.round((result.finalSizeBytes ?? 0) / 1024);
         logger.info(
-          `🗜️  [UploadImages] "${files[i].originalname}": ${originalKb} KB → ${finalKb} KB ` +
+          `🗜️  [UploadImages] Image ${i + 1}: ${originalKb} KB → ${finalKb} KB ` +
           `(${result.width}×${result.height})`,
         );
       });
@@ -101,8 +99,8 @@ router.post(
       logger.info(`✅ [UploadImages] ${uploaded.length} product image(s) uploaded successfully`);
       res.json({ images: uploaded });
     } catch (err: any) {
-      logger.error("❌ [UploadImages] Error:", err);
-      res.status(500).json({ message: err.message });
+      logger.error("[UploadImages] Upload failed", { errorName: err?.name || "Error" });
+      res.status(500).json({ message: "Image upload failed" });
     }
   },
 );
@@ -111,7 +109,8 @@ router.post(
 router.post(
   "/video",
   authenticateToken,
-  upload.single("video") as any,
+  requireAdmin,
+  videoUpload.single("video") as any,
   async (req: any, res: any) => {
     try {
       const file = req.file as Express.Multer.File;
@@ -119,31 +118,59 @@ router.post(
         return res.status(400).json({ message: "No video provided" });
       }
 
-      const result = await new Promise<any>((resolve, reject) => {
-        const stream = cloudinary.uploader.upload_stream(
-          { folder: "products/videos", resource_type: "video" },
-          (err, result) => {
-            if (err || !result) return reject(err);
-            resolve(result);
-          }
-        );
-        stream.end(file.buffer);
-      });
+      if (!isAcceptedProductVideoUpload(file)) {
+        return res.status(422).json({ message: "Only video files are accepted" });
+      }
+
+      const result = await new MediaVideoService().uploadBuffer(file.buffer, { folder: "products/videos" });
 
       res.json({
-        url: result.secure_url,
-        publicId: result.public_id,
-        thumbnail: cloudinary.url(result.public_id, {
-          resource_type: "video",
-          format: "jpg",
-          transformation: [{ start_offset: "0" }],
-        }),
+        url: result.url,
+        publicId: result.publicId,
+        thumbnail: result.thumbnail,
         duration: result.duration || 0,
       });
     } catch (err: any) {
-      res.status(500).json({ message: err.message });
+      logger.error("[UploadVideo] Upload failed", { errorName: err?.name || "Error" });
+      res.status(500).json({ message: "Video upload failed" });
     }
   }
 );
+
+// Product media may only be deleted after its product reference is removed.
+// This also supports cleanup when an upload succeeds but product persistence fails.
+router.delete("/images", authenticateToken, requireAdmin, async (req: any, res: any) => {
+  const publicId = typeof req.body?.publicId === "string" ? req.body.publicId : "";
+  if (!isProductAssetPublicId(publicId)) {
+    return res.status(400).json({ message: "A valid product image publicId is required" });
+  }
+  try {
+    await new MediaImageService().deleteProductImage(publicId);
+    return res.status(204).end();
+  } catch (err: any) {
+    if (err instanceof ProductMediaInUseError) {
+      return res.status(409).json({ message: "Remove this image from its product before deleting it" });
+    }
+    logger.error("[DeleteProductImage] Delete failed", { errorName: err?.name || "Error" });
+    return res.status(502).json({ message: "Product image deletion failed" });
+  }
+});
+
+router.delete("/videos", authenticateToken, requireAdmin, async (req: any, res: any) => {
+  const publicId = typeof req.body?.publicId === "string" ? req.body.publicId : "";
+  if (!isProductAssetPublicId(publicId) || !publicId.startsWith("products/videos/")) {
+    return res.status(400).json({ message: "A valid product video publicId is required" });
+  }
+  try {
+    await new MediaVideoService().deleteProductVideo(publicId);
+    return res.status(204).end();
+  } catch (err: any) {
+    if (err instanceof ProductMediaInUseError) {
+      return res.status(409).json({ message: "Remove this video from its product before deleting it" });
+    }
+    logger.error("[DeleteProductVideo] Delete failed", { errorName: err?.name || "Error" });
+    return res.status(502).json({ message: "Product video deletion failed" });
+  }
+});
 
 export default router;

@@ -3,6 +3,20 @@ import app from "../helpers/testApp";
 import { createTestUser, createTestAdmin, getAuthHeaders } from "../helpers/auth";
 import "../types/global.d.ts";
 
+// Order creation requires Google's road distance, but this isolated contract
+// suite must not make a live provider request. Keep the production fee and
+// serviceability code active while supplying one deterministic valid route.
+jest.mock("../../src/utils/distanceCalculator", () => ({
+  ...jest.requireActual("../../src/utils/distanceCalculator"),
+  getGoogleRouteDistance: jest.fn().mockResolvedValue({
+    distanceMeters: 1000,
+    distanceKm: 1,
+    durationSeconds: 300,
+    durationMinutes: 5,
+    source: "google",
+  }),
+}));
+
 describe("Orders Endpoints", () => {
   let user: any;
   let authHeaders: any;
@@ -21,11 +35,14 @@ describe("Orders Endpoints", () => {
           addressLine: "123 Test Street",
           city: "Hyderabad",
           state: "Telangana",
-          pincode: "500001",
+          // Keep the standard fixture within the configured 200 km road
+          // distance from the dispatch warehouse (Boya Bazar). Hyderabad is
+          // outside that policy and makes otherwise valid order tests fail.
+          pincode: "521235",
           postal_district: "Hyderabad",
           admin_district: "Hyderabad",
-          lat: 17.385,
-          lng: 78.4867,
+          lat: 17.0956,
+          lng: 80.6089,
           isDefault: true,
           isGeocoded: true,
           coordsSource: "saved",
@@ -35,10 +52,10 @@ describe("Orders Endpoints", () => {
     authHeaders = getAuthHeaders(user);
 
     await Pincode.create({
-      pincode: "500001",
-      state: "Telangana",
-      district: "Hyderabad",
-      taluka: "Hyderabad",
+      pincode: "521235",
+      state: "Andhra Pradesh",
+      district: "NTR",
+      taluka: "Vijayawada Rural",
     });
 
     product = await global.createTestProduct({
@@ -61,6 +78,7 @@ describe("Orders Endpoints", () => {
       const response = await request(app)
         .post("/api/orders/create")
         .set(authHeaders)
+        .set("x-idempotency-key", "orders-create-happy")
         .send({ paymentMethod: "cod" });
 
       if (response.status !== 200) {
@@ -82,7 +100,7 @@ describe("Orders Endpoints", () => {
       expect(response.body.order.itemsTotal).toBe(200);
       expect(response.body.order.totalAmount).toBeGreaterThanOrEqual(200);
       expect(response.body.order.orderStatus).toBe("CREATED");
-      expect(response.body.order.address).toHaveProperty("pincode", "500001");
+      expect(response.body.order.address).toHaveProperty("pincode", "521235");
       expect(response.body.order.address).toHaveProperty("postal_district");
       expect(response.body.order.address).toHaveProperty("admin_district");
       expect(response.body.order.paymentMethod).toBe("cod");
@@ -95,6 +113,73 @@ describe("Orders Endpoints", () => {
       expect(cartResponse.body.cart.items).toHaveLength(0);
     });
 
+    it("uses the selected owned address and keeps address and item snapshots", async () => {
+      user.addresses.push({
+        name: "Test User",
+        phone: "9876543210",
+        label: "Work",
+        addressLine: "42 Original Road",
+        city: "Boya Bazar",
+        state: "Andhra Pradesh",
+        pincode: "521235",
+        postal_district: "NTR",
+        admin_district: "NTR",
+        lat: 17.0956,
+        lng: 80.6089,
+        isDefault: false,
+        isGeocoded: true,
+        coordsSource: "saved",
+      });
+      await user.save();
+      const selectedAddress = user.addresses[user.addresses.length - 1];
+
+      const created = await request(app)
+        .post("/api/orders/create")
+        .set(authHeaders)
+        .set("x-idempotency-key", "orders-create-address-snapshot")
+        .send({ paymentMethod: "cod", addressId: String(selectedAddress._id) })
+        .expect(200);
+
+      expect(created.body.order.address.addressLine).toBe("42 Original Road");
+      expect(created.body.order.items[0].productName).toBe("Test Product");
+      expect(created.body.order.items[0].priceAtOrderTime).toBe(100);
+
+      selectedAddress.addressLine = "Changed after checkout";
+      await user.save();
+      const { Product } = await import("../../src/models/Product");
+      await Product.findByIdAndUpdate(product._id, { name: "Renamed Product", price: 999 });
+
+      const reread = await request(app)
+        .get(`/api/orders/${created.body.order._id}`)
+        .set(authHeaders)
+        .expect(200);
+
+      expect(reread.body.order.address.addressLine).toBe("42 Original Road");
+      expect(reread.body.order.items[0].productName).toBe("Test Product");
+      expect(reread.body.order.items[0].priceAtOrderTime).toBe(100);
+    });
+
+    it("replays an order creation request with the same idempotency key", async () => {
+      const key = "orders-create-idempotent-replay";
+      const first = await request(app)
+        .post("/api/orders/create")
+        .set(authHeaders)
+        .set("x-idempotency-key", key)
+        .send({ paymentMethod: "cod" })
+        .expect(200);
+
+      const replay = await request(app)
+        .post("/api/orders/create")
+        .set(authHeaders)
+        .set("x-idempotency-key", key)
+        .send({ paymentMethod: "cod" })
+        .expect(200);
+
+      expect(String(replay.body.order._id)).toBe(String(first.body.order._id));
+      const { Order } = await import("../../src/models/Order");
+      expect(await Order.countDocuments({ userId: user._id, idempotencyKey: key })).toBe(1);
+    });
+
     it("should not create order with empty cart", async () => {
       // Clear cart first
       await request(app)
@@ -104,6 +189,7 @@ describe("Orders Endpoints", () => {
       const response = await request(app)
         .post("/api/orders/create")
         .set(authHeaders)
+        .set("x-idempotency-key", "orders-create-empty-cart")
         .send({ paymentMethod: "cod" })
         .expect(400);
 
@@ -122,6 +208,7 @@ describe("Orders Endpoints", () => {
       const response = await request(app)
         .post("/api/orders/create")
         .set(userNoAddressHeaders)
+        .set("x-idempotency-key", "orders-create-no-address")
         .send({ paymentMethod: "cod" })
         .expect(400);
 
@@ -165,6 +252,7 @@ describe("Orders Endpoints", () => {
       const response = await request(app)
         .post("/api/orders/create")
         .set(badAuthHeaders)
+        .set("x-idempotency-key", "orders-create-bad-pincode")
         .send({
           addressId: (userBadPincode as any).addresses[0]._id,
           paymentMethod: "cod",
@@ -202,6 +290,20 @@ describe("Orders Endpoints", () => {
       response.body.orders.forEach((order: any) => {
         expect(order.userId).toBe(user._id.toString());
       });
+    });
+
+    it("paginates the customer history and never includes another customer's orders", async () => {
+      const otherUser = await createTestUser({ email: "history-owner@example.com" });
+      await global.createTestOrder(otherUser._id, { orderStatus: "CREATED" });
+
+      const response = await request(app)
+        .get("/api/orders?page=2&limit=1")
+        .set(authHeaders)
+        .expect(200);
+
+      expect(response.body.orders).toHaveLength(1);
+      expect(response.body.pagination).toMatchObject({ page: 2, limit: 1, total: 3, pages: 3 });
+      expect(response.body.orders[0].userId).toBe(String(user._id));
     });
 
     it("should filter orders by status", async () => {

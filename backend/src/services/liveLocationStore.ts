@@ -114,7 +114,6 @@ export class LiveLocationStore {
     const key = `${this.locationKeyPrefix}${driverId}`;
     await redisClient.set(key, JSON.stringify(loc), { EX: Math.ceil(this.driverTtlMs / 1000) });
     await redisClient.set(`${this.locationKeyPrefix}${driverId}:dirty`, "1", { EX: Math.ceil(this.driverTtlMs / 1000) });
-    await redisClient.set(`${this.locationKeyPrefix}${driverId}:lastEmittedAt`, "0", { EX: Math.ceil(this.driverTtlMs / 1000) });
     await redisClient.set(`${this.locationKeyPrefix}${driverId}:lastSeenAt`, String(now), { EX: Math.ceil(this.driverTtlMs / 1000) });
     await redisClient.set(`${this.locationKeyPrefix}${driverId}:lastPersistedAt`, await redisClient.get(`${this.locationKeyPrefix}${driverId}:lastPersistedAt`) || "0", { EX: Math.ceil(this.driverTtlMs / 1000) });
 
@@ -148,11 +147,13 @@ export class LiveLocationStore {
   async shouldEmitAsync(driverId: string): Promise<boolean> {
     const key = `${this.locationKeyPrefix}${driverId}:lastEmittedAt`;
     const now = Date.now();
-    const raw = await redisClient.get(key);
-    const last = raw ? Number(raw) : 0;
-    if (now - last < this.emitThrottleMs) return false;
-    await redisClient.set(key, String(now), { EX: Math.ceil(this.driverTtlMs / 1000) });
-    return true;
+    // A Redis SET-NX is the atomic emission lease across API processes. A
+    // read-then-write check could let concurrent location requests all emit.
+    const acquired = await redisClient.set(key, String(now), {
+      NX: true,
+      PX: this.emitThrottleMs,
+    });
+    return acquired === "OK";
   }
 
   getActiveDriverIds(): string[] {
@@ -216,7 +217,19 @@ export class LiveLocationStore {
           { new: false }
         );
 
-        await redisClient.del(dirtyKey);
+        // Clear only the dirty marker for the exact location we persisted.
+        // A newer update can arrive while Mongo is being written; blindly
+        // deleting the marker here would lose that update until another ping.
+        await redisClient.eval(
+          `if redis.call('GET', KEYS[1]) == ARGV[1] then
+             return redis.call('DEL', KEYS[2])
+           end
+           return 0`,
+          {
+            keys: [`${this.locationKeyPrefix}${driverId}`, dirtyKey],
+            arguments: [raw],
+          }
+        );
         await redisClient.set(
           `${this.locationKeyPrefix}${driverId}:lastPersistedAt`,
           String(persistedAt),

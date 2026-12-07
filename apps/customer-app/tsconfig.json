@@ -13,7 +13,14 @@
     "types": [],
     "baseUrl": ".",
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@vyaparsetu-platform/types": ["../../packages/types/src/index.ts"],
+      "@vyaparsetu-platform/shared-utils": ["../../packages/shared-utils/src/index.ts"],
+      "@vyaparsetu-platform/shared-utils/delivery": ["../../packages/shared-utils/src/delivery/index.ts"],
+      "@vyaparsetu-platform/shared-utils/pincode": ["../../packages/shared-utils/src/pincode/index.ts"],
+      "@vyaparsetu-platform/shared-utils/timeline": ["../../packages/shared-utils/src/timeline/index.ts"],
+      "@vyaparsetu-platform/shared-utils/payment": ["../../packages/shared-utils/src/payment/index.ts"],
+      "@vyaparsetu-platform/i18n": ["../../packages/i18n/src/index.ts"]
     }
   },
   "include": [

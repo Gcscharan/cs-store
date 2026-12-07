@@ -1,8 +1,9 @@
 import { logger } from './logger';
-import { IAddress } from "../models/User";
-import mongoose from "mongoose";
-import { Client, UnitSystem } from "@googlemaps/google-maps-services-js";
-import { getRouteDistance } from "./distanceCalculator";
+import type { IAddress } from "../models/User";
+import { DISPATCH_WAREHOUSE } from "../config/warehouse";
+import { assertDeliveryServiceability } from "../domains/operations/services/deliveryServiceability";
+import { DELIVERY_FREE_THRESHOLD } from "../domains/operations/services/deliveryPricingService";
+import { getGoogleRouteDistance } from "./distanceCalculator";
 
 // Admin's warehouse address (Boya Bazar, Tiruvuru, Krishna District)
 // Pincode: 521235
@@ -18,17 +19,14 @@ const ADMIN_ADDRESS: IAddress = {
   postal_district: "Krishna",
   admin_district: "NTR",
   addressLine: "Boya Bazar, Tiruvuru, Krishna District, Andhra Pradesh - 521235",
-  lat: 17.0956,  // Accurate GPS for Boya Bazar, Tiruvuru
-  lng: 80.6089,
+  lat: DISPATCH_WAREHOUSE.lat,
+  lng: DISPATCH_WAREHOUSE.lng,
   isDefault: true,
 };
 
-// Google Maps client
-const googleMapsClient = new Client({});
-
 // Delivery fee configuration - Swiggy/Zomato style pricing
 const DELIVERY_CONFIG = {
-  FREE_DELIVERY_THRESHOLD: 2000, // Free delivery for orders ≥ ₹2000
+  FREE_DELIVERY_THRESHOLD: DELIVERY_FREE_THRESHOLD,
   MAX_DELIVERY_FEE: 150,        // Cap delivery fee at ₹150 for dev/testing
   // New distance-based pricing tiers
   BASE_FEE_0_2_KM: 25,        // ₹25 for up to 2 km
@@ -37,6 +35,8 @@ const DELIVERY_CONFIG = {
   BASE_FEE_BEYOND_6_KM: 60,   // ₹60 base for beyond 6 km
   EXTRA_KM_RATE: 8,           // ₹8 per extra km beyond 6 km
 };
+
+export const FREE_DELIVERY_THRESHOLD = DELIVERY_CONFIG.FREE_DELIVERY_THRESHOLD;
 
 /**
  * Validate that address has valid coordinates
@@ -65,7 +65,7 @@ export function validateAddressCoordinates(address: IAddress): { isValid: boolea
   // Validate coordinates are within India bounds
   const isInIndia = lat >= 6 && lat <= 37 && lng >= 68 && lng <= 98;
   if (!isInIndia) {
-    return { isValid: false, error: `Address coordinates outside India bounds (lat=${lat}, lng=${lng})` };
+    return { isValid: false, error: 'Address coordinates are outside the supported delivery area' };
   }
 
   return { isValid: true };
@@ -104,16 +104,16 @@ export function calculateHaversineDistance(
 
 /**
  * Calculate delivery fee based on road distance and order amount
- * Uses Google Directions API for accurate road distance
- * Falls back to Haversine × 1.3 if API unavailable
+ * Uses Google Routes API for accurate road distance
+ * Requires Google Routes road distance; no estimate fallback is used.
  * @param userAddress User's delivery address (must have valid saved coordinates)
- * @param orderAmount Total order amount
+ * @param qualifyingSubtotal Product subtotal after discount and tax; excludes delivery
  * @returns Delivery fee details
  * @throws Error if coordinates are invalid
  */
 export async function calculateDeliveryFee(
   userAddress: IAddress,
-  orderAmount: number
+  qualifyingSubtotal: number
 ): Promise<{
   distance: number;
   baseFee: number;
@@ -123,7 +123,9 @@ export async function calculateDeliveryFee(
   finalFee: number;
   distanceFrom: string;
   coordsSource: 'saved';
-  distanceSource: 'google' | 'fallback';
+  distanceSource: 'google';
+  distanceMeters: number;
+  durationMinutes: number;
   error?: string;
 }> {
   // STEP 1: Validate saved coordinates (NO re-geocoding)
@@ -135,26 +137,28 @@ export async function calculateDeliveryFee(
     throw err;
   }
 
-  // STEP 2: Calculate road distance using Google Directions API
-  const routeResult = await getRouteDistance(
-    ADMIN_ADDRESS.lat,
-    ADMIN_ADDRESS.lng,
-    userAddress.lat,
-    userAddress.lng
+  const amountForFreeDelivery = Number(qualifyingSubtotal);
+  if (!Number.isFinite(amountForFreeDelivery) || amountForFreeDelivery < 0) {
+    const err: any = new Error('Product total for delivery eligibility must be a non-negative amount');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Strict Google-only route calculation. Provider/cache failure is a quote
+  // failure and must never fall through to an estimated distance.
+  const routeResult = await getGoogleRouteDistance(
+    { lat: DISPATCH_WAREHOUSE.lat, lng: DISPATCH_WAREHOUSE.lng },
+    { lat: userAddress.lat, lng: userAddress.lng },
   );
+  assertDeliveryServiceability(routeResult);
 
   // Road distance in kilometers
   const distance = routeResult.distanceKm;
 
-  // Debug logs for verification
-  logger.info('🚚 [Backend] Delivery Fee Calculation (Road Distance):', {
-    warehouseCoords: { lat: ADMIN_ADDRESS.lat, lng: ADMIN_ADDRESS.lng, location: ADMIN_ADDRESS.addressLine },
-    userCoords: { lat: userAddress.lat, lng: userAddress.lng, location: `${userAddress.city}, ${userAddress.state}` },
-    coordsSource: 'saved',
+  logger.info('Delivery quote distance resolved', {
+    distanceKm: distance,
     distanceSource: routeResult.source,
-    roadDistance: `${distance.toFixed(2)} km`,
-    duration: `${routeResult.durationMinutes} min`,
-    orderAmount: `₹${orderAmount}`,
+    durationMinutes: routeResult.durationMinutes,
   });
 
   // STEP 3: Validate distance
@@ -165,10 +169,10 @@ export async function calculateDeliveryFee(
   }
 
   // Check if order qualifies for free delivery
-  const isFreeDelivery = orderAmount >= DELIVERY_CONFIG.FREE_DELIVERY_THRESHOLD;
+  const isFreeDelivery = amountForFreeDelivery >= DELIVERY_CONFIG.FREE_DELIVERY_THRESHOLD;
 
   if (isFreeDelivery) {
-    logger.info('✅ [Backend] Free Delivery Applied! (Order ≥ ₹2000)');
+    logger.info('Free delivery threshold reached');
     return {
       distance: distance,
       baseFee: 0,
@@ -178,7 +182,9 @@ export async function calculateDeliveryFee(
       finalFee: 0,
       distanceFrom: `${distance.toFixed(2)} km from Tiruvuru (road distance)`,
       coordsSource: 'saved',
-      distanceSource: routeResult.source,
+      distanceSource: 'google',
+      distanceMeters: routeResult.distanceMeters,
+      durationMinutes: routeResult.durationMinutes,
     };
   }
 
@@ -224,7 +230,9 @@ export async function calculateDeliveryFee(
     finalFee: cappedFee,
     distanceFrom: `${distance.toFixed(2)} km from Tiruvuru (road distance)`,
     coordsSource: 'saved',
-    distanceSource: routeResult.source,
+      distanceSource: 'google',
+    distanceMeters: routeResult.distanceMeters,
+    durationMinutes: routeResult.durationMinutes,
   };
 }
 
@@ -250,12 +258,12 @@ export function isDeliveryAvailable(pincode: string): boolean {
 /**
  * Get delivery fee breakdown for display
  * @param userAddress User's delivery address
- * @param orderAmount Total order amount
+ * @param qualifyingSubtotal Product subtotal after discount and tax; excludes delivery
  * @returns Formatted delivery fee information
  */
 export async function getDeliveryFeeBreakdown(
   userAddress: IAddress,
-  orderAmount: number
+  qualifyingSubtotal: number
 ): Promise<{
   distance: string;
   baseFee: string;
@@ -266,7 +274,7 @@ export async function getDeliveryFeeBreakdown(
   message: string;
   distanceFrom: string;
 }> {
-  const feeDetails = await calculateDeliveryFee(userAddress, orderAmount);
+  const feeDetails = await calculateDeliveryFee(userAddress, qualifyingSubtotal);
 
   return {
     distance: `${feeDetails.distance} km`,

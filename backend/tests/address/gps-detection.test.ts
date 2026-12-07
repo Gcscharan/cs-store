@@ -5,7 +5,12 @@ import { mockGPSLocation, mockReverseGeocode, resetMocks, mockPincodeResolution 
 
 const app = createTestApp();
 
-describe('Address Management - GPS Detection', () => {
+// These API flows authenticate through the PostgreSQL identity source of truth.
+// Keep them out of the safe Mongo-only suite; run them with the loopback PG
+// integration environment when that separately deferred runtime gate is enabled.
+const describePostgresIntegration = process.env.RUN_POSTGRES_INTEGRATION === "true" ? describe : describe.skip;
+
+describePostgresIntegration('Address Management - GPS Detection', () => {
   let authToken: string;
   let userId: string;
   let mocks: ReturnType<typeof mockPincodeResolution>;
@@ -220,7 +225,9 @@ describe('Address Management - GPS Detection', () => {
 
       // Assert
       expect(response.status).toBe(400);
-      expect(response.body.message).toContain('Invalid pincode');
+      // Coordinate validation runs before pincode serviceability and rejects
+      // coordinates outside the supported India bounds.
+      expect(response.body.message).toContain('valid coordinates within India');
     });
 
     test('GPS detection with empty postal code', async () => {

@@ -46,9 +46,25 @@ export class DeliveryFailureService {
     notes?: string
   ): Promise<AttemptResult> {
     const order = await Order.findById(orderId).select(
-      "deliveryAttempts lastAttemptAt failureReasonCode failureNotes finalStatus orderStatus assignmentHistory"
+      "deliveryAttempts lastAttemptAt failureReasonCode failureNotes finalStatus orderStatus deliveryBoyId assignmentHistory"
     );
     if (!order) throw new Error("Order not found");
+
+    // Never mutate delivery-attempt state from an arbitrary rider/order pair.
+    // This mirrors the active delivery attempt API's ownership and status gate.
+    const assignedRiderId = String((order as any).deliveryBoyId || "");
+    if (!assignedRiderId || assignedRiderId !== String(riderId)) {
+      const error: any = new Error("You are not assigned to this order");
+      error.statusCode = 403;
+      throw error;
+    }
+
+    const status = String((order as any).orderStatus || "").trim().toUpperCase();
+    if (status !== OrderStatus.IN_TRANSIT && status !== OrderStatus.OUT_FOR_DELIVERY) {
+      const error: any = new Error(`Order must be IN_TRANSIT or OUT_FOR_DELIVERY to record attempt (orderStatus=${status})`);
+      error.statusCode = 409;
+      throw error;
+    }
 
     const currentAttempts = Number((order as any).deliveryAttempts ?? 0);
     const lastAttemptAt: Date | null = (order as any).lastAttemptAt ?? null;
@@ -218,6 +234,7 @@ export class DeliveryFailureService {
       if (!best) return null;
 
       // Assign
+      const offeredAt = new Date();
       await Order.updateOne(
         { _id: orderId },
         {
@@ -226,6 +243,15 @@ export class DeliveryFailureService {
             deliveryAttempts: 0,
             lastAttemptAt: null,
             finalStatus: null,
+          },
+          // Keep the prior-rider trail in the same write as the assignment so
+          // subsequent failures can exclude this rider during reassignment.
+          $push: {
+            assignmentHistory: {
+              riderId: best._id,
+              offeredAt,
+              status: "offered",
+            },
           },
         }
       );
@@ -263,7 +289,10 @@ export class DeliveryFailureService {
     const ids = new Set<string>([currentRiderId]);
     const history: any[] = order.assignmentHistory ?? [];
     for (const entry of history) {
-      if (entry.deliveryBoyId) ids.add(String(entry.deliveryBoyId));
+      // Current Order.assignmentHistory stores DeliveryBoy._id as riderId.
+      // Retain the legacy field as a read fallback for older persisted rows.
+      const previousRiderId = entry?.riderId ?? entry?.deliveryBoyId;
+      if (previousRiderId) ids.add(String(previousRiderId));
     }
     return Array.from(ids);
   }
